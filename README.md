@@ -1,5 +1,7 @@
 # LiquidDock
 
+[简体中文](README.zh-CN.md)
+
 LiquidDock is a Jetpack Compose bottom navigation bar with a raised glass lens that follows a finger, refracts page content and labels separately, and settles into a dark selection capsule. Four text tabs form the calibrated layout, with optional count badges and a separate circular action.
 
 ## Reference and demo
