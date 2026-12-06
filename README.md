@@ -14,6 +14,12 @@ LiquidDock is a Jetpack Compose bottom navigation bar with a raised glass lens t
 
 Recorded on a physical Android device in 60 Hz mode with LiquidDock integrated into a local ComposeReels demo. The MP4 preserves the captured frames and their timing. The recording shows live video, a discovery page, a light message list, and a profile page. Film excerpts and adaptation details are listed in the [media credits](sample/CREDITS.md).
 
+## Optical measurements
+
+![Four plots of glass-base luma, shadow falloff, lens color separation, and label brightness](docs/media/optical-characterization.png)
+
+On controlled Android renders, the top and bottom highlight peaks are visible across light, colored, and dark backgrounds. The held lens shows a wider red–blue range at its shoulders than at its center. The mean of the 12 brightest pixels in the selected label stayed at 1.000 in all 37 sampled states. [Measurement method and data](docs/CALIBRATION.md#controlled-render-measurements)
+
 ## Add to a Compose project
 
 Use JDK 17 and Android SDK 37. Check out LiquidDock alongside your project, then add an included build to your `settings.gradle.kts`.

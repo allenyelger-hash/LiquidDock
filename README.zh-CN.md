@@ -14,6 +14,12 @@ LiquidDock 是一个 Jetpack Compose 底部导航栏。凸起的玻璃透镜会�
 
 演示将 LiquidDock 集成到本地 ComposeReels 示例中，用 Android 真机在 60 Hz 模式下录制。MP4 保留了实采帧及其时序。画面展示了视频播放、发现页、浅色消息列表和个人主页，以及底栏的切换与拖动。[影片片段署名和示例改编说明](sample/CREDITS.md)
 
+## 光学实测
+
+![四幅测量图，依次展示底座纵向亮度剖面、阴影衰减、透镜色散和文字亮度时序](docs/media/optical-characterization.png)
+
+受控 Android 渲染中，亮底、彩底和暗底的底座上下缘均能测出高光峰值。持按时，透镜肩部的红蓝通道差范围比中心更宽。选中标签最亮 12 个像素的平均亮度在 37 个采样时刻均为 1.000。[测量方法及采样数据](docs/CALIBRATION.md#controlled-render-measurements)
+
 ## 接入 Compose 项目
 
 使用 JDK 17 和 Android SDK 37。把 LiquidDock 仓库克隆到你的项目旁边，在 `settings.gradle.kts` 中添加 Gradle 组合构建。
