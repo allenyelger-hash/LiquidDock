@@ -86,4 +86,25 @@ class DockGeometryTest {
         assertTrue(g.bodyWidth.value <= 380f)
         assertTrue(g.bodyWidth + g.actionGap + g.fabSize < g.stripWidth)
     }
+
+    @Test fun narrowContainersScaleDownWithoutHorizontalOverflow() {
+        for (width in intArrayOf(200, 240, 280, 300)) {
+            val g = dockGeometry(width.dp)
+            assertTrue("dock fits inside narrow $width dp strip", g.bodyWidth + g.actionGap + g.fabSize < width.dp)
+        }
+    }
+
+    @Test fun omittingActionExpandsAvailableSideRoom() {
+        val withAction = dockGeometry(393.dp, hasAction = true)
+        val withoutAction = dockGeometry(393.dp, hasAction = false)
+        assertEquals(withAction.bodyWidth.value, withoutAction.bodyWidth.value, 0.001f)
+        assertTrue(withoutAction.maxVelocityStretch > withAction.maxVelocityStretch)
+    }
+
+    @Test fun publicDefaultsClearanceHelpersMatchInternalGeometry() {
+        for (width in intArrayOf(320, 393, 480)) {
+            assertEquals(dockOccupiedHeight(width.dp).value, LiquidDockDefaults.occupiedHeight(width.dp).value, 0.001f)
+            assertEquals(dockClear(width.dp).value, LiquidDockDefaults.contentClearance(width.dp).value, 0.001f)
+        }
+    }
 }

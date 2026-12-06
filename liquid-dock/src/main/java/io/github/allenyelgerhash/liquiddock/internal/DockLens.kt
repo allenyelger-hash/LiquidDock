@@ -153,6 +153,8 @@ float sdG2Capsule(float2 p, float2 halfSize) {
     return length(float2(qx, p.y)) - b;
 }
 
+// Intentionally uses a wider smoothing radius (0.58 vs 0.26 in sdG2Capsule) so optical surface
+// normals rotate smoothly across the rounded shoulders without altering the 0.06dp silhouette contour.
 float2 gradG2Capsule(float2 p, float2 halfSize) {
     float a = halfSize.x;
     float b = halfSize.y;

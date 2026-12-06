@@ -25,6 +25,7 @@ internal data class DockGeometry(
     val listInsetH: Dp = height * K_INSET_H,
     val pillHeight: Dp = height * K_PILL_H,
     val actionGap: Dp = height * K_DOCK_GAP,
+    val hasAction: Boolean = true,
 ) {
     val baseExpansionX: Float get() = 0.045f
     val baseExpansionY: Float get() = 0.045f
@@ -33,7 +34,8 @@ internal data class DockGeometry(
     val pressedWidthRatio: Float get() = K_PRESSED_WIDTH_RATIO
     val maxPanelShift: Dp get() = height * 0.055f
     val maxVelocityStretch: Float get() {
-        val sideRoom = (stripWidth - bodyWidth - actionGap - fabSize) / 2
+        val totalWidth = if (hasAction) bodyWidth + actionGap + fabSize else bodyWidth
+        val sideRoom = (stripWidth - totalWidth) / 2
         val endExpansionShift = slotWidth(4) * (1.5f * baseExpansionX)
         val safeWidth = slotWidth(4) + (sideRoom + listInsetH - maxPanelShift - endExpansionShift - 0.5.dp) * 2
         return (safeWidth / (slotWidth(4) * pressedWidthRatio) - 1f).coerceIn(0f, 0.157f)
@@ -47,8 +49,10 @@ internal data class DockGeometry(
     fun slotWidth(tabCount: Int): Dp = (bodyWidth - listInsetH * 2) / tabCount
 }
 
-internal fun dockGeometry(stripWidth: Dp): DockGeometry {
-    val effectiveStrip = stripWidth.coerceIn(308.dp, 422.dp)
+internal fun dockGeometry(stripWidth: Dp, hasAction: Boolean = true): DockGeometry {
+    // Keep the calibrated 308..422dp scale on standard phones; scale down cleanly on narrower panes
+    // (e.g., split-screen or cover screens) so the dock never overflows its container.
+    val effectiveStrip = stripWidth.coerceIn(160.dp, 422.dp)
     val h = effectiveStrip * (K_STRIP_FILL / K_DOCK_TOTAL)
     return DockGeometry(
         stripWidth = stripWidth,
@@ -58,6 +62,7 @@ internal fun dockGeometry(stripWidth: Dp): DockGeometry {
         listInsetH = h * K_INSET_H,
         pillHeight = h * K_PILL_H,
         actionGap = h * K_DOCK_GAP,
+        hasAction = hasAction,
     )
 }
 

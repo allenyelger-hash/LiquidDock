@@ -16,7 +16,6 @@
  */
 package io.github.allenyelgerhash.liquiddock.internal
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
@@ -46,13 +46,41 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.tanh
 
+private data class ButtonTransform(
+    val translationX: Float,
+    val translationY: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+)
+
+private fun computeButtonTransform(
+    size: Size,
+    maxDragScalePx: Float,
+    pressProgress: Float,
+    offset: Offset,
+): ButtonTransform {
+    val maxDragScale = maxDragScalePx / size.height
+    val scale = lerp(1f, 1f + maxDragScale, pressProgress)
+    val maxOffset = size.minDimension
+    val initialDerivative = 0.05f
+    val tx = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
+    val ty = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
+    val maxDim = size.maxDimension
+    val offsetAngle = atan2(offset.y, offset.x)
+    val sx = scale +
+        maxDragScale * abs(cos(offsetAngle) * offset.x / maxDim) *
+        (size.width / size.height).fastCoerceAtMost(1f)
+    val sy = scale +
+        maxDragScale * abs(sin(offsetAngle) * offset.y / maxDim) *
+        (size.height / size.width).fastCoerceAtMost(1f)
+    return ButtonTransform(tx, ty, sx, sy)
+}
+
 @Composable
 internal fun LiquidButton(
     onClick: () -> Unit,
     backdrop: Backdrop?,
     modifier: Modifier = Modifier,
-    isInteractive: Boolean = true,
-    tint: Color = Color.Unspecified,
     surfaceColor: Color = Color.Unspecified,
     content: @Composable RowScope.() -> Unit
 ) {
@@ -66,80 +94,38 @@ internal fun LiquidButton(
         )
     }
 
-    val layerBlock: (GraphicsLayerScope.() -> Unit)? = if (isInteractive) {
-        {
-            val width = size.width
-            val height = size.height
-            if (width > 0f && height > 0f) {
-                val progress = interactiveHighlight.pressProgress
-                val maxDragScale = 4f.dp.toPx() / height
-                val scale = lerp(1f, 1f + maxDragScale, progress)
-
-                val maxOffset = size.minDimension
-                val initialDerivative = 0.05f
-                val offset = interactiveHighlight.offset
-                translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
-                translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
-
-                val maxDim = size.maxDimension
-                val offsetAngle = atan2(offset.y, offset.x)
-                scaleX =
-                    scale +
-                        maxDragScale * abs(cos(offsetAngle) * offset.x / maxDim) *
-                        (width / height).fastCoerceAtMost(1f)
-                scaleY =
-                    scale +
-                        maxDragScale * abs(sin(offsetAngle) * offset.y / maxDim) *
-                        (height / width).fastCoerceAtMost(1f)
-            }
+    val layerBlock: GraphicsLayerScope.() -> Unit = {
+        if (size.width > 0f && size.height > 0f) {
+            val t = computeButtonTransform(
+                size = size,
+                maxDragScalePx = 4f.dp.toPx(),
+                pressProgress = interactiveHighlight.pressProgress,
+                offset = interactiveHighlight.offset,
+            )
+            translationX = t.translationX
+            translationY = t.translationY
+            scaleX = t.scaleX
+            scaleY = t.scaleY
         }
-    } else {
-        null
     }
 
     Row(
         modifier
             .drawBehind {
-                val width = size.width
-                val height = size.height
-                if (width <= 0f || height <= 0f) return@drawBehind
-                if (isInteractive) {
-                    val progress = interactiveHighlight.pressProgress
-                    val maxDragScale = 4f.dp.toPx() / height
-                    val scale = lerp(1f, 1f + maxDragScale, progress)
-
-                    val maxOffset = size.minDimension
-                    val initialDerivative = 0.05f
-                    val offset = interactiveHighlight.offset
-                    val tx = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
-                    val ty = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
-
-                    val maxDim = size.maxDimension
-                    val offsetAngle = atan2(offset.y, offset.x)
-                    val sx =
-                        scale +
-                            maxDragScale * abs(cos(offsetAngle) * offset.x / maxDim) *
-                            (width / height).fastCoerceAtMost(1f)
-                    val sy =
-                        scale +
-                            maxDragScale * abs(sin(offsetAngle) * offset.y / maxDim) *
-                            (height / width).fastCoerceAtMost(1f)
-                    shadowCache.draw(
-                        scope = this,
-                        cx = width * 0.5f + tx,
-                        bodyCy = height * 0.5f + ty,
-                        w = width * sx,
-                        h = height * sy,
-                    )
-                } else {
-                    shadowCache.draw(
-                        scope = this,
-                        cx = width * 0.5f,
-                        bodyCy = height * 0.5f,
-                        w = width,
-                        h = height,
-                    )
-                }
+                if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                val t = computeButtonTransform(
+                    size = size,
+                    maxDragScalePx = 4f.dp.toPx(),
+                    pressProgress = interactiveHighlight.pressProgress,
+                    offset = interactiveHighlight.offset,
+                )
+                shadowCache.draw(
+                    scope = this,
+                    cx = size.width * 0.5f + t.translationX,
+                    bodyCy = size.height * 0.5f + t.translationY,
+                    w = size.width * t.scaleX,
+                    h = size.height * t.scaleY,
+                )
             }
             .then(if (backdrop != null) {
                 Modifier.drawBackdrop(
@@ -153,10 +139,6 @@ internal fun LiquidButton(
                     innerShadow = null,
                     layerBlock = layerBlock,
                     onDrawSurface = {
-                        if (tint.isSpecified) {
-                            drawRect(tint, blendMode = BlendMode.Hue)
-                            drawRect(tint.copy(alpha = 0.75f))
-                        }
                         if (surfaceColor.isSpecified && android.os.Build.VERSION.SDK_INT < 33) {
                             drawRect(surfaceColor)
                             if (android.os.Build.VERSION.SDK_INT >= 31) drawRect(Color.White.copy(alpha = 0.08f))
@@ -164,24 +146,18 @@ internal fun LiquidButton(
                     }
                 )
             } else {
-                val transform = layerBlock?.let { Modifier.graphicsLayer(it) } ?: Modifier
-                transform.background(if (surfaceColor.isSpecified) surfaceColor else Color.DarkGray, Capsule())
+                Modifier
+                    .graphicsLayer(layerBlock)
+                    .background(if (surfaceColor.isSpecified) surfaceColor else Color.DarkGray, Capsule())
             })
             .clickable(
                 interactionSource = null,
-                indication = if (isInteractive) null else LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
-            .then(
-                if (isInteractive) {
-                    Modifier
-                        .then(interactiveHighlight.modifier)
-                        .then(interactiveHighlight.gestureModifier)
-                } else {
-                    Modifier
-                }
-            ),
+            .then(interactiveHighlight.modifier)
+            .then(interactiveHighlight.gestureModifier),
         horizontalArrangement = Arrangement.spacedBy(8f.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
         content = content

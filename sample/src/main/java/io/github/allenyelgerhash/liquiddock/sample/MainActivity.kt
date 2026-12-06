@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -75,6 +76,7 @@ import androidx.media3.ui.PlayerView
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.allenyelgerhash.liquiddock.LiquidDock
+import io.github.allenyelgerhash.liquiddock.LiquidDockDefaults
 import io.github.allenyelgerhash.liquiddock.LiquidDockTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -108,17 +110,18 @@ private fun RecordingStage() {
     val pager = rememberPagerState { scenes.size + files.size }
     val backdrop = if (Build.VERSION.SDK_INT >= 31) rememberLayerBackdrop() else null
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val dockBottomClearance = LiquidDockDefaults.contentClearance(maxWidth)
         Box(
             if (backdrop == null) Modifier.fillMaxSize()
             else Modifier.fillMaxSize().layerBackdrop(backdrop),
         ) {
             when (selected) {
-                1 -> Discovery(files) { page ->
+                1 -> Discovery(files, dockBottomClearance) { page ->
                     selected = 0
                     scope.launch { pager.scrollToPage(page) }
                 }
-                2 -> Messages()
+                2 -> Messages(dockBottomClearance)
                 3 -> StageDetails()
                 else -> VerticalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
                     val scene = scenes[page % scenes.size]
@@ -250,11 +253,11 @@ private fun Clip(asset: String, active: Boolean) {
 }
 
 @Composable
-private fun Discovery(assets: List<String>, onOpen: (Int) -> Unit) {
+private fun Discovery(assets: List<String>, bottomClearance: androidx.compose.ui.unit.Dp, onOpen: (Int) -> Unit) {
     val labels = listOf("深蓝", "暮色", "余晖") + assets.map { it.substringBeforeLast('.') }
     LazyColumn(
         Modifier.fillMaxSize().background(Color(0xFF233331)).windowInsetsPadding(WindowInsets.safeDrawing),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 32.dp, bottom = 116.dp),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 32.dp, bottom = bottomClearance),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -289,13 +292,13 @@ private val messages = listOf(
 )
 
 @Composable
-private fun Messages() {
+private fun Messages(bottomClearance: androidx.compose.ui.unit.Dp) {
     val paper = Color(0xFFF3F0E7)
     val ink = Color(0xFF232A29)
     LazyColumn(
         Modifier.fillMaxSize().background(paper).windowInsetsPadding(WindowInsets.safeDrawing),
         contentPadding = PaddingValues(
-            start = 24.dp, end = 24.dp, top = 32.dp, bottom = 116.dp,
+            start = 24.dp, end = 24.dp, top = 32.dp, bottom = bottomClearance,
         ),
     ) {
         item {

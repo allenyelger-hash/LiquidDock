@@ -21,6 +21,7 @@ import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -395,8 +396,9 @@ internal fun LiquidBottomTabs(
             ) > 0f
         }
     }
-    val recordedBase = if (lensVisible) rememberLayerBackdrop() else null
-    val recordedLabels = if (lensVisible) rememberLayerBackdrop() else null
+    val supportsLiveLens = backdrop != null && Build.VERSION.SDK_INT >= 33
+    val recordedBase = if (supportsLiveLens) rememberLayerBackdrop() else null
+    val recordedLabels = if (supportsLiveLens) rememberLayerBackdrop() else null
     val lensBackdrop = if (backdrop != null && recordedBase != null) {
         rememberCombinedBackdrop(backdrop, recordedBase)
     } else null
@@ -488,7 +490,7 @@ internal fun LiquidBottomTabs(
                                 h = baseHeightPx * sy,
                             )
                         }
-                        .then(recordedBase?.let { Modifier.layerBackdrop(it) } ?: Modifier),
+                        .then(if (lensVisible && recordedBase != null) Modifier.layerBackdrop(recordedBase) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -559,7 +561,7 @@ internal fun LiquidBottomTabs(
             }
             // Lifted droplet cast shadow sits strictly between Layer 1 (recordedBase) and Layer 2 (recordedLabels)
             // so 0% shadow leaks into recordedBase refraction and 0% darkens neighboring white tab glyphs.
-            if (lensBackdrop != null && recordedLabels != null) {
+            if (lensVisible && lensBackdrop != null && recordedLabels != null) {
                 Box(
                     lensFrameModifier()
                         .drawBehind {
@@ -589,11 +591,12 @@ internal fun LiquidBottomTabs(
                 Box(
                     Modifier
                         .matchParentSize()
-                        .then(recordedLabels?.let { Modifier.layerBackdrop(it) } ?: Modifier),
+                        .then(if (lensVisible && recordedLabels != null) Modifier.layerBackdrop(recordedLabels) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
                         Modifier.width(geometry.bodyWidth).height(geometry.height)
+                            .selectableGroup()
                             .graphicsLayer {
                                 val p = animation.pressProgress.coerceAtLeast(0f)
                                 translationX = panelOffsetAnimation.value
@@ -610,7 +613,7 @@ internal fun LiquidBottomTabs(
             // (1) backdrop + base glass (360-deg concentric meniscus + 4-corner Cauchy prism);
             // (2) transparent tab labels & badges (360-deg convex droplet stretch + dispersion),
             // grouped under one alpha layer so release handoff dissolves cleanly without brightness dip.
-            if (lensBackdrop != null && recordedLabels != null) {
+            if (lensVisible && lensBackdrop != null && recordedLabels != null) {
                 Box(lensFrameModifier()) {
                     Box(
                         Modifier
@@ -703,6 +706,7 @@ internal fun createDockDragAnimation(
     var externalOverride = false
     var pointerX = 0f
     var dwellJob: Job? = null
+    var reconcileJob: Job? = null
     var dwellCandidate = -1
     lateinit var animation: DampedDragAnimation
 
@@ -712,14 +716,21 @@ internal fun createDockDragAnimation(
         dwellCandidate = -1
     }
 
+    fun cancelReconcile() {
+        reconcileJob?.cancel()
+        reconcileJob = null
+    }
+
     fun observeSelection(currentSelected: Int): Boolean {
         if (!externalOverride) {
             if (inFlightDispatchedIndex != -1 && currentSelected == inFlightDispatchedIndex) {
                 acceptedIndex = inFlightDispatchedIndex
                 inFlightDispatchedIndex = -1
+                cancelReconcile()
             } else if (currentSelected != acceptedIndex && currentSelected != inFlightDispatchedIndex) {
                 externalOverride = true
                 cancelDwell()
+                cancelReconcile()
             }
         }
         return externalOverride
@@ -789,6 +800,7 @@ internal fun createDockDragAnimation(
             externalOverride = false
             pointerX = position.x
             cancelDwell()
+            cancelReconcile()
             onGestureStarted()
             val x = if (isLtr()) position.x else bodyWidthPx() - position.x
             val continuousSlot = dockContinuousSlot(x, insetPx(), tabWidthPx(), tabsCount)
@@ -800,6 +812,7 @@ internal fun createDockDragAnimation(
         },
         onDragStopped = {
             cancelDwell()
+            cancelReconcile()
             val overridden = observeSelection(selectedTabIndex())
             val currentSelected = selectedTabIndex()
             val index = if (overridden) {
@@ -812,9 +825,25 @@ internal fun createDockDragAnimation(
             if (!overridden && index != effectiveSelectedIndex()) {
                 dispatchSelectionFromGesture(index)
             }
+            if (!externalOverride && inFlightDispatchedIndex != -1) {
+                // Allow async hosts a couple of frames to commit selection; if the host rejects
+                // onSelect (e.g., auth gate), reconcile the visual capsule back to selectedTabIndex().
+                reconcileJob = scope.launch {
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    if (animation.isPressed) return@launch
+                    val hostSelected = selectedTabIndex()
+                    if (inFlightDispatchedIndex != -1 && hostSelected != inFlightDispatchedIndex) {
+                        acceptedIndex = hostSelected
+                        inFlightDispatchedIndex = -1
+                        animation.animateToValue(hostSelected.toFloat())
+                    }
+                }
+            }
         },
         onDragCancelled = {
             cancelDwell()
+            cancelReconcile()
             val settledSelected = if (!externalOverride && inFlightDispatchedIndex != -1) {
                 inFlightDispatchedIndex
             } else {

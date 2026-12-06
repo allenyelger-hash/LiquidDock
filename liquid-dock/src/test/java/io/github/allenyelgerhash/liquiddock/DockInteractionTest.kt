@@ -468,6 +468,37 @@ class DockInteractionTest {
         scope.cancel()
     }
 
+    @Test
+    fun hostRejectedSelectionReconcilesCapsuleBackToOwnedIndex() = runTest {
+        val owner = Job(coroutineContext[Job])
+        val scope = CoroutineScope(coroutineContext + owner + frameClock { testScheduler.currentTime })
+        var selected = 0
+        val requests = mutableListOf<Int>()
+        val (animation, _) = createDockDragAnimation(
+            scope = scope,
+            tabsCount = 4,
+            pressedScale = 1.35f,
+            selectedTabIndex = { selected },
+            // Host intentionally rejects selection (e.g., auth gate keeps selected = 0).
+            onTabSelected = { requests += it },
+            tabWidthPx = { 100f },
+            insetPx = { 20f },
+            bodyWidthPx = { 440f },
+        )
+
+        animation.handleDragStart(Offset(370f, 31f), 0L)
+        advanceTimeBy(32); runCurrent()
+        animation.handleDragEnd()
+        advanceTimeBy(2000); runCurrent()
+
+        assertEquals(listOf(3), requests)
+        assertEquals(0, selected)
+        assertEquals(0f, animation.value, 0.001f)
+        assertEquals(0f, animation.pressProgress, 0.001f)
+        assertFalse(owner.children.any())
+        scope.cancel()
+    }
+
     private fun frameClock(now: () -> Long) = object : MonotonicFrameClock {
         override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
             delay(16)
