@@ -1,18 +1,19 @@
 # LiquidDock
 
-[简体中文](README.zh-CN.md)
+[![Android CI](https://github.com/allenyelger-hash/LiquidDock/actions/workflows/ci.yml/badge.svg)](https://github.com/allenyelger-hash/LiquidDock/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![API](https://img.shields.io/badge/API-26%2B-brightgreen.svg)](docs/COMPATIBILITY.md)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4.svg)](https://developer.android.com/compose)
 
-LiquidDock is a Jetpack Compose bottom navigation bar with a raised glass lens that follows a finger, refracts page content and labels separately, and settles into a dark selection capsule. Four text tabs form the calibrated layout, with optional count badges and a separate circular action.
+[简体中文](README.zh-CN.md) · [Releases & Sample APK](https://github.com/allenyelger-hash/LiquidDock/releases)
 
-## Reference and demo
+LiquidDock is a Jetpack Compose bottom navigation bar with a raised glass lens that follows a finger, refracts page content and labels separately via AGSL `RuntimeShader`, and settles into a luminance-adaptive selection capsule. Four text tabs form the calibrated layout, with optional count badges, haptic feedback, and a separate circular action button.
 
-| Reference | LiquidDock |
-| --- | --- |
-| [![Reference motion preview](docs/media/reference.gif)](docs/media/reference.mp4) | [![LiquidDock hardware motion preview](docs/media/demo.webp)](docs/media/demo.mp4) |
+## Demo
 
-参考：iOS 第三方 App 液态玻璃底栏录屏，仅用于效果对比，版权归原权利人。
+[![LiquidDock hardware motion preview](https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.webp)](https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4)
 
-Recorded on a physical Android device in 60 Hz mode with LiquidDock integrated into a local ComposeReels demo. The MP4 preserves the captured frames and their timing. The recording shows live video, a discovery page, a light message list, and a profile page. Film excerpts and adaptation details are listed in the [media credits](sample/CREDITS.md).
+Recorded on a physical Android device in 60 Hz mode with LiquidDock integrated into a local ComposeReels demo (click the preview to view the full MP4). The recording shows live video, a discovery page, a light message list, and a profile page. Want to try it on your device without building? Download the prebuilt `liquiddock-sample-0.1.0.apk` from [Releases](https://github.com/allenyelger-hash/LiquidDock/releases/tag/v0.1.0). Film excerpts and adaptation details are listed in the [media credits](sample/CREDITS.md).
 
 ## Optical measurements
 
@@ -22,7 +23,25 @@ On controlled Android renders, the top and bottom highlight peaks are visible ac
 
 ## Add to a Compose project
 
-Use JDK 17 and Android SDK 37. Check out LiquidDock alongside your project, then add an included build to your `settings.gradle.kts`.
+LiquidDock builds with JDK 17 and Android SDK 37.
+
+### Option 1: Publish to local Maven
+
+```bash
+./gradlew :liquid-dock:publishToMavenLocal
+```
+
+Then add `mavenLocal()` to your `settings.gradle.kts` and depend on:
+
+```kotlin
+dependencies {
+    implementation("io.github.allenyelgerhash:liquid-dock:0.1.0")
+}
+```
+
+### Option 2: Gradle composite build
+
+Check out LiquidDock alongside your project, then add an included build to your `settings.gradle.kts`:
 
 ```kotlin
 includeBuild("../LiquidDock") {
@@ -33,24 +52,16 @@ includeBuild("../LiquidDock") {
 }
 ```
 
-In your app's `build.gradle.kts`:
-
-```kotlin
-dependencies {
-    implementation("io.github.allenyelgerhash:liquid-dock:0.1.0")
-}
-```
-
-The coordinate above is resolved from the local checkout.
-
 ## Minimal usage
 
 ```kotlin
 import android.os.Build
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -58,6 +69,7 @@ import androidx.compose.ui.Modifier
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.allenyelgerhash.liquiddock.LiquidDock
+import io.github.allenyelgerhash.liquiddock.LiquidDockDefaults
 import io.github.allenyelgerhash.liquiddock.LiquidDockTab
 
 @Composable
@@ -66,9 +78,16 @@ fun DockScreen() {
     var selected by remember { mutableIntStateOf(0) }
     val backdrop = if (Build.VERSION.SDK_INT >= 31) rememberLayerBackdrop() else null
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val bottomClearance = LiquidDockDefaults.contentClearance(maxWidth)
         val capture = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
-        Box(Modifier.fillMaxSize().then(capture), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(capture)
+                .padding(PaddingValues(bottom = bottomClearance)),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(tabs[selected].label)
         }
         LiquidDock(
@@ -76,13 +95,16 @@ fun DockScreen() {
             tabs = tabs,
             selectedIndex = selected,
             onSelect = { selected = it },
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding(),
         )
     }
 }
 ```
 
-Capture the page under the dock. Passing `null` produces a tinted surface. Tabs show a badge when `badgeCount > 0` and display `99+` beyond 99. Supply both `actionIcon` and `onAction` to show the circular action, and give it an accessible `actionLabel`. `LiquidDockDefaults.colors()` customizes the badge and fallback colors. Three and five slots are experimental and their proportions are uncalibrated.
+Capture the page under the dock with `layerBackdrop`; passing `null` renders a tinted fallback surface. Tabs show a badge when `badgeCount > 0` (`99+` above 99). Supply both `actionIcon` and `onAction` to show the circular action, along with an accessible `actionLabel`. Customize foreground, badge, and fallback colors via `LiquidDockDefaults.colors()`, and reserve scroll clearance using `LiquidDockDefaults.contentClearance(maxWidth)`. Three and five slots are experimental and their proportions are uncalibrated.
 
 ## Compatibility
 
@@ -93,6 +115,8 @@ Capture the page under the dock. Passing `null` produces a tinted surface. Tabs 
 | API 26–30 | Static dark tint and the same selection and gesture behavior |
 
 Run `./gradlew :sample:installDebug` to open the stage on a connected device. It includes a vertical dark/color feed, a light message list, and optional [local clips and images](sample/CREDITS.md).
+
+## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Geometry](docs/GEOMETRY.md)
