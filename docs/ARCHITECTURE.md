@@ -1,0 +1,11 @@
+# Rendering architecture
+
+LiquidDock builds on Backdrop. Its responsive geometry, paired capture layers, shadow caches and calibrated optical transfer are LiquidDock contributions. The host owns selection and provides the page backdrop through a `LayerBackdrop` or another `Backdrop` implementation.
+
+1. The host draws page content through a capture modifier below the dock and its overlays.
+2. The bar and circular action draw a three-layer external shadow (ambient halo, mid cushion and contact occlusion) with a `ClipOp.Difference` outline. The bar draws this before `layerBackdrop(recordedBase)`. The action draws it before its own `drawBackdrop`. These shadows stay outside the glass capture.
+3. `recordedBase` captures the bar's glass without the labels. Layout measures the recording child at `bodyW + 2 * padX` by `bodyH + 2 * padY` and places it at `(-padX, -padY)`. The transparent `recordedLabels` recording uses the same 1:1 dimensions and origin. The two-sided integer padding preserves pixel parity at fractional screen densities. Horizontal padding is `ceil(0.08 * bodyWidthPx + maxPanelShiftPx)` and vertical padding is `ceil(opticalInsetPx)`. Rounded lens frame measurements also determine where the bar center is in lens coordinates.
+4. A separate two-layer shadow cache draws the raised lens shadow between `recordedBase` and `recordedLabels`. A G2 capsule cutout, top/side insets and a downward bias keep the shadow outside the lens and off neighboring glyphs. The bar's z-order keeps the overhanging lens above the adjacent action shadow.
+5. `rememberCombinedBackdrop(page, recordedBase)` supplies the page and base to `dockLens`. `drawPlainBackdrop(recordedLabels)` supplies transparent glyphs and badges to `dockLabelLens`. Both passes share a rounded frame and an offscreen alpha layer, so the optical handoff can fade the pair together.
+
+Backdrop 2.0.1 truncates the graphics layer position to an integer while translating by floating-point effect padding. Rounding padding up with `ceil` before drawing eliminates the fractional translation and keeps opposing contours and the two recording origins aligned. This applies to the base blur on API 31–32 and all three effects on API 33+. See [Compatibility](COMPATIBILITY.md) for the device tiers.
