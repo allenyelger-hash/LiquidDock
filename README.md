@@ -6,11 +6,11 @@ LiquidDock is a Jetpack Compose bottom navigation bar with a raised glass lens t
 
 | Reference | LiquidDock |
 | --- | --- |
-| [![Reference motion preview](docs/media/reference.gif)](docs/media/reference.mp4) | [![LiquidDock sample motion preview](docs/media/demo.gif)](docs/media/demo.mp4) |
+| [![Reference motion preview](docs/media/reference.gif)](docs/media/reference.mp4) | [![LiquidDock hardware motion preview](docs/media/demo.webp)](docs/media/demo.mp4) |
 
 参考：iOS 第三方 App 液态玻璃底栏录屏，仅用于效果对比，版权归原权利人。
 
-Recorded on Android with LiquidDock integrated into a local ComposeReels demo. The recording shows live video, a discovery page, a light message list, and a profile page. Film excerpts and adaptation details are listed in the [media credits](sample/CREDITS.md).
+Recorded on a physical Android device in 60 Hz mode with LiquidDock integrated into a local ComposeReels demo. The MP4 preserves the captured frames and their timing. The recording shows live video, a discovery page, a light message list, and a profile page. Film excerpts and adaptation details are listed in the [media credits](sample/CREDITS.md).
 
 ## Add to a Compose project
 
