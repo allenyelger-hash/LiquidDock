@@ -1,7 +1,7 @@
 <h1 align="center">LiquidDock</h1>
 
 <p align="center">
-  为 Jetpack Compose 打造的液态玻璃底部导航栏
+  Jetpack Compose 液态玻璃底栏
 </p>
 
 <p align="center">
@@ -11,15 +11,15 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> &nbsp;·&nbsp;
-  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4">真机录屏</a> &nbsp;·&nbsp;
-  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/liquiddock-sample-0.1.0.apk">下载示例 APK (v0.1.0)</a> &nbsp;·&nbsp;
+  <a href="README.md">English</a> ·
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4">真机录屏</a> ·
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/liquiddock-sample-0.1.0.apk">示例 APK</a> ·
   <a href="#接入项目">快速接入</a>
 </p>
 
 按住当前标签，深色胶囊会鼓起，变成一枚跟手移动的玻璃透镜。慢慢划过文字，留意字形和背后的视频是怎样分别弯折的。拖到另一个标签上稍作停留，松手前就能切换页面。
 
-**支持 Android 8.0 及以上** · Android 13 起支持完整折射 · [各版本效果](docs/COMPATIBILITY.md)
+**Android 8.0+** · [Android 13+ 完整折射](docs/COMPATIBILITY.md)
 
 ## 接入项目
 

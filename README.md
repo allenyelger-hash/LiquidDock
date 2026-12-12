@@ -1,7 +1,7 @@
 <h1 align="center">LiquidDock</h1>
 
 <p align="center">
-  Liquid glass bottom navigation for Jetpack Compose
+  Liquid glass navigation for Compose
 </p>
 
 <p align="center">
@@ -11,15 +11,15 @@
 </p>
 
 <p align="center">
-  <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4">Watch demo</a> &nbsp;·&nbsp;
-  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/liquiddock-sample-0.1.0.apk">Sample APK (v0.1.0)</a> &nbsp;·&nbsp;
-  <a href="#installation">Quick start</a>
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4">Demo</a> ·
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/liquiddock-sample-0.1.0.apk">Sample APK</a> ·
+  <a href="#installation">Install</a>
 </p>
 
-Press the selected tab and it lifts into a lens. Drag slowly across a word to see the letters bend independently of the video underneath. Pause over another tab to switch pages before you lift your finger.
+LiquidDock is a bottom navigation bar for Jetpack Compose. Press the selected tab and it lifts into a lens. Drag slowly across a word to see the letters bend independently of the video underneath. Pause over another tab to switch pages before you lift your finger.
 
-**Android 8.0+** · Full refraction on Android 13+ · [Rendering by Android version](docs/COMPATIBILITY.md)
+**Android 8.0+** · [Refraction on 13+](docs/COMPATIBILITY.md)
 
 ## Installation
 
