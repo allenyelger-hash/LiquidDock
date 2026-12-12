@@ -1,10 +1,12 @@
 # Sample media
 
-The default feed uses original procedural color fields and a fictional message list. It runs offline with no bundled stock footage.
+The four-page recording stage runs offline. Without local video, the two feeds include three original procedural scenes. Chat messages and engagement counts are fictional.
 
-To add your own assets, put MP4, PNG, JPEG, or WebP files in `src/main/assets/media/` and rebuild. Files play or display after the generated scenes, in filename order. Clips loop muted, and the sample uses Media3 with a texture-backed view. The local directory is ignored by Git. Use assets you have permission to use and record any attribution here before distributing a build.
+To import assets, set `liquidDock.sampleMediaDir=D:/path/to/media` in the repository root's `local.properties` and rebuild. On Windows, use forward slashes in the path. The build packages MP4, JPG, JPEG, PNG and WebP files from the top level of that folder. You can also place files in the ignored `sample/src/main/assets/media/` directory. Filename metadata supplies dates, authors, captions and topics when present. Clips loop muted in a texture-backed Media3 player.
 
-## Comparison media
+Use media you have permission to share and credit its creators before distributing a recording or APK.
+
+## README demo
 
 The Android recording uses the player, reel UI, and model from [ComposeReels](https://github.com/clown6613/ComposeReels/tree/b536034), adapted locally under Apache-2.0 with a four-destination shell and LiquidDock. The public library and standalone sample build independently of that recording app.
 
