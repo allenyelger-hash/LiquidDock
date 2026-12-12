@@ -30,6 +30,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.background
+import com.kyant.shapes.Capsule
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,8 +47,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.down
@@ -57,9 +60,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.up
 import io.github.allenyelgerhash.liquiddock.internal.DockSettledPage
 import io.github.allenyelgerhash.liquiddock.internal.DockSelectedIndex
+import io.github.allenyelgerhash.liquiddock.internal.DockLensClarity
 import io.github.allenyelgerhash.liquiddock.internal.DockLensPressProgress
 import io.github.allenyelgerhash.liquiddock.internal.DockLensPosition
 import io.github.allenyelgerhash.liquiddock.internal.DockLensWidthScale
@@ -74,6 +79,9 @@ import io.github.allenyelgerhash.liquiddock.LiquidDockTab
 import io.github.allenyelgerhash.liquiddock.LiquidDock
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawPlainBackdrop
+import io.github.allenyelgerhash.liquiddock.internal.dockLens
+import io.github.allenyelgerhash.liquiddock.internal.dockLabelLens
 import java.io.File
 import org.junit.Rule
 import org.junit.Test
@@ -136,6 +144,15 @@ private fun requireDockEvidence() {
     assumeTrue("Requires explicit -e dockEvidence true", InstrumentationRegistry.getArguments().getString("dockEvidence") == "true")
 }
 
+private fun dockEvidenceDirectory(): File {
+    val gradleOutput = InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
+    val parent = gradleOutput?.let(::File)
+        ?: checkNotNull(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null))
+    return File(parent, "dock-evidence").apply {
+        check(mkdirs() || isDirectory) { "Cannot create optical evidence directory: $this" }
+    }
+}
+
 /** Captures evidence from the standalone synthetic fixture. */
 private fun committedDockScreenshot(): Bitmap {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -159,7 +176,7 @@ private fun committedDockScreenshot(): Bitmap {
 class DockVisualEvidenceTest {
     @get:Rule val compose = createComposeRule()
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
-    private val output get() = File(instrumentation.targetContext.getExternalFilesDir(null), "dock-evidence").apply { mkdirs() }
+    private val output by lazy { dockEvidenceDirectory() }
 
     private fun advance(milliseconds: Long) {
         compose.waitForIdle()
@@ -313,7 +330,8 @@ class DockVisualEvidenceTest {
         compose.setContent { DockEvidenceScene(selected, mode, shift) }
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
-        val samples = mutableListOf("stage,composeClockMs,brightest12Mean")
+        val samples = mutableListOf("stage,composeClockMs,brightest12Mean,brightInkPixels")
+        var restingInk = 0
         fun checkGlyphs(stage: String) {
             compose.waitForIdle()
             val nodeBounds = compose.onNodeWithText("发现").fetchSemanticsNode().boundsInWindow
@@ -330,14 +348,17 @@ class DockVisualEvidenceTest {
                     (android.graphics.Color.red(px) + android.graphics.Color.green(px) + android.graphics.Color.blue(px)) / (3f * 255f)
                 }
             }.sortedDescending()
-            samples += "$stage,${compose.mainClock.currentTime},${luminances.take(12).average()}"
+            val brightInk = luminances.count { it > 0.90f }
+            if (stage == "rest") restingInk = brightInk
+            samples += "$stage,${compose.mainClock.currentTime},${luminances.take(12).average()},$brightInk"
             File(output, "glyph-$stage.png").outputStream().use {
                 glyph.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
             glyph.recycle()
-            // Several solid glyph pixels, not a lone specular pixel. Old surface absorption
-            // drops these to ~0.68 while clarity returns, then jumps back to white.
+            // Check both brightness and the total bright area of the magnified glyphs.
             assertTrue("Selected glyph flash at $stage: ${luminances.take(12).average()}", luminances.take(12).average() > 0.90)
+            assertTrue("Selected glyph doubled or lost bright strokes at $stage ($brightInk vs $restingInk)",
+                brightInk in (0.75f * restingInk).toInt()..(1.57f * restingInk).toInt())
         }
         try {
             checkGlyphs("rest")
@@ -348,6 +369,66 @@ class DockVisualEvidenceTest {
             repeat(18) { advance(16); checkGlyphs("release-$it") }
         } finally {
             File(output, "glyph-luminance.csv").writeText(samples.joinToString("\n"))
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun brightSelectionFillStaysContinuousWhenLensUnmounts() {
+        requireDockEvidence()
+        val selected = mutableIntStateOf(1)
+        val mode = mutableIntStateOf(5)
+        val shift = mutableStateOf(0f)
+        compose.setContent { DockEvidenceScene(selected, mode, shift) }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        val tabs = compose.onNodeWithTag("dock-tabs")
+        val bounds = tabs.fetchSemanticsNode().boundsInWindow
+        val x = compose.onNodeWithText("发现").fetchSemanticsNode().boundsInWindow.center.x.roundToInt()
+        val y = (bounds.center.y - bounds.height * 0.24f).roundToInt()
+        val radius = (bounds.height * 0.025f).roundToInt()
+        fun fillGray(): Double {
+            val bitmap = committedDockScreenshot()
+            try {
+                var sum = 0.0
+                for (row in y - radius..y + radius) {
+                    for (col in x - radius..x + radius) sum += 255 * pixelLuma(bitmap, col, row)
+                }
+                val span = radius * 2 + 1
+                return sum / (span * span)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        val samples = mutableListOf("stage,clockMs,glassMix,fillGray")
+        val rest = fillGray()
+        samples += "rest,${compose.mainClock.currentTime},0,$rest"
+        try {
+            tabs.performTouchInput { down(Offset(x - bounds.left, center.y)) }
+            advance(900)
+            assertTrue(tabs.fetchSemanticsNode().config[DockLensClarity] > 0.99f)
+            tabs.performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(304)
+            var lastMounted: Double? = null
+            var firstUnmounted: Double? = null
+            for (frame in 0 until 14) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                val mix = tabs.fetchSemanticsNode().config[DockLensClarity]
+                val gray = fillGray()
+                samples += "release,${compose.mainClock.currentTime},$mix,$gray"
+                if (mix > 0.001f) {
+                    lastMounted = gray
+                } else {
+                    firstUnmounted = gray
+                    break
+                }
+            }
+            val before = checkNotNull(lastMounted) { "Must capture the mounted lens before handoff" }
+            val after = checkNotNull(firstUnmounted) { "Must capture the first frame after handoff" }
+            assertEquals("Selection fill at unmount vs its original resting value", rest, after, 2.0)
+            assertEquals("Fill jumps at unmount ($before to $after)", before, after, 2.0)
+        } finally {
+            File(output, "bright-fill-handoff.csv").writeText(samples.joinToString("\n"))
             compose.mainClock.autoAdvance = true
         }
     }
@@ -407,8 +488,15 @@ class DockVisualEvidenceTest {
             compose.onNodeWithTag("dock-tabs").performTouchInput { cancel() }
             advance(1800)
             if (background == 3) {
-                compose.onNodeWithTag("dock-tabs").performTouchInput { click(Offset(width * 0.13f, height / 2f)) }
+                val target = if (selected.intValue == 0) 3 else 0
+                val fraction = if (target == 0) 0.13f else 0.87f
+                val tabs = compose.onNodeWithTag("dock-tabs")
+                tabs.performTouchInput { click(Offset(width * fraction, height / 2f)) }
                 advance(80)
+                val inFlight = tabs.fetchSemanticsNode().config
+                assertEquals(target, selected.intValue)
+                assertTrue("Tap must be travelling between end slots", inFlight[DockLensPosition] in 0.25f..2.75f)
+                assertTrue("Tap must have started its width pulse", inFlight[DockLensWidthScale] > 1.04f)
                 capture("synthetic-3-tap-flight")
                 advance(320)
                 capture("synthetic-3-tap-return")
@@ -422,340 +510,244 @@ class DockVisualEvidenceTest {
         }
     }
 
-    @Test fun liftedLensPullsStrokesTowardBothSideEdges() {
-        assumeTrue("RuntimeShader optical refraction requires API 33+", android.os.Build.VERSION.SDK_INT >= 33)
-        val baseExpansion = AtomicReference<Float>()
+    @Test fun m3ConcaveRailsAndConvexFoldWithOppositeChiralFringes() {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        val active = mutableStateOf(false)
+        val squashed = mutableStateOf(false)
+        val geometryHeight = AtomicReference<Float>()
         compose.setContent {
-            val backdrop = rememberLayerBackdrop()
+            val page = rememberLayerBackdrop()
+            val labels = rememberLayerBackdrop()
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val geometry = dockGeometry(maxWidth)
-                baseExpansion.set(geometry.baseExpansionX)
-                Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(Color(0xFF222222)))
-                LiquidBottomTabs({ 1 }, {}, backdrop, 4, geometry, Modifier.width(geometry.bodyWidth)) {
-                    repeat(4) { index ->
-                        Box(Modifier.weight(1f).height(geometry.pillHeight).drawBehind {
-                            // Put uncropped vertical strokes just inside the fully lifted side arcs.
-                            if (index == 0 || index == 2) {
-                                val x = size.width * (if (index == 0) 0.87f else 0.13f)
-                                drawLine(Color.White, Offset(x, size.height * 0.28f),
-                                    Offset(x, size.height * 0.72f), geometry.height.toPx() * 0.045f)
-                            }
-                        })
+                val g = dockGeometry(maxWidth)
+                val h = with(LocalDensity.current) { g.height.toPx() }
+                geometryHeight.set(h)
+                Box(Modifier.fillMaxSize().layerBackdrop(page).drawBehind {
+                    drawRect(Color(0xFF303030))
+                    for (side in listOf(-1f, 1f)) {
+                        val y = center.y + side * 0.48f * h
+                        drawLine(Color.Gray, Offset(center.x - 0.5f * h, y),
+                            Offset(center.x + 0.5f * h, y), 0.018f * h)
+                    }
+                })
+                Box(Modifier.fillMaxSize()
+                    .drawWithContent {
+                        if (active.value) clipRect(right = 0f) {
+                            this@drawWithContent.drawContent()
+                        } else drawContent()
+                    }
+                    .layerBackdrop(labels).drawBehind {
+                        for (side in listOf(-1f, 1f)) {
+                            val x = center.x + side * 0.697f * h
+                            drawLine(Color.White, Offset(x, center.y - 0.105f * h),
+                                Offset(x, center.y + 0.105f * h), 0.024f * h)
+                        }
+                    })
+                val shape = Capsule()
+                // The synthetic rails sit at ±0.48H, so 1.02H yields a 0.03H overhang matching drag squash.
+                val lensHeight = if (squashed.value) g.height * 1.02f else g.pressedPillHeight
+                Box(Modifier.width(g.slotWidth(4) * g.pressedWidthRatio)
+                    .height(lensHeight).testTag("m3-optics")) {
+                    if (active.value) {
+                        Box(Modifier.matchParentSize().drawPlainBackdrop(page, shape = { shape }, effects = {
+                            dockLens(1f, h, Offset.Zero, Offset(2.29f * h, 0.52f * h))
+                        }))
+                        Box(Modifier.matchParentSize().drawPlainBackdrop(labels, shape = { shape }, effects = {
+                            dockLabelLens(1f, h, -0.697f * h, 1.394f * h, 3)
+                        }))
                     }
                 }
             }
         }
         compose.waitForIdle()
+        val bounds = compose.onNodeWithTag("m3-optics").fetchSemanticsNode().boundsInWindow
+        val h = checkNotNull(geometryHeight.get())
+        val cx = bounds.center.x
+        val cy = bounds.center.y
+        val baseline = committedDockScreenshot()
+        compose.runOnIdle { active.value = true }
+        compose.waitForIdle()
+        val raised = committedDockScreenshot()
+        val metrics = mutableListOf("side,railShiftH,inkOutwardShiftH,strokeWidthRatio,topRB,bottomRB")
+        try {
+            fun rail(bitmap: Bitmap, side: Int): Int = (0.39f.times(h).toInt()..0.51f.times(h).toInt())
+                .maxBy { pixelLuma(bitmap, cx.toInt(), cy.roundToInt() + side * it) }
+
+            for (side in listOf(-1, 1)) {
+                val railShift = (rail(baseline, side) - rail(raised, side)) / h
+                val distances = ((0.66f * h).toInt()..(0.84f * h).toInt())
+                fun ink(bitmap: Bitmap) = distances.filter {
+                    pixelLuma(bitmap, cx.roundToInt() + side * it, cy.roundToInt()) > 0.53f
+                }
+                val bare = ink(baseline)
+                val bent = ink(raised)
+                assertTrue("Both images must show the stroke", bare.isNotEmpty() && bent.isNotEmpty())
+                val outward = (bent.average() - bare.average()) / h
+                val widthRatio = bent.size.toFloat() / bare.size
+                fun rb(ySide: Int): Float {
+                    val ys = (0.065f * h).toInt()..(0.12f * h).toInt()
+                    return bent.flatMap { x -> ys.map { y ->
+                        val px = raised.getPixel(cx.roundToInt() + side * x, cy.roundToInt() + ySide * y)
+                        (android.graphics.Color.red(px) - android.graphics.Color.blue(px)) / 255f
+                    } }.maxBy { abs(it) }
+                }
+                val top = rb(-1)
+                val bottom = rb(1)
+                metrics += "$side,$railShift,$outward,$widthRatio,$top,$bottom"
+                assertTrue("Concave rail must move inward ($railShift H)", railShift in 0.025f..0.10f)
+                assertTrue("Convex stroke must move outward ($outward H)", outward > 0.022f)
+                assertTrue("Fold must widen the stroke ($widthRatio)", widthRatio > 1.35f)
+                assertTrue("Top fringe must reverse across the two side arcs ($side, $top)", top * side > 0.035f)
+                assertTrue("Bottom fringe must have the opposite sign ($side, $bottom)", bottom * side < -0.035f)
+            }
+            compose.runOnIdle { squashed.value = true }
+            compose.waitForIdle()
+            val sqBounds = compose.onNodeWithTag("m3-optics").fetchSemanticsNode().boundsInWindow
+            val sqShot = committedDockScreenshot()
+            val sqCrop = Bitmap.createBitmap(sqShot, sqBounds.left.toInt(), sqBounds.top.toInt(), sqBounds.width.toInt(), sqBounds.height.toInt())
+            try {
+                File(output, "m3-squashed-bevel.png").outputStream().use { sqCrop.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                val topBand = (sqBounds.top.toInt() + 1)..(sqBounds.top.toInt() + (0.09f * h).roundToInt())
+                val rbProfile = topBand.map { y ->
+                    val px = sqShot.getPixel(cx.roundToInt(), y)
+                    (android.graphics.Color.red(px) - android.graphics.Color.blue(px)) / 255f
+                }
+                val outerCyan = rbProfile.min()
+                val innerAmber = rbProfile.max()
+                metrics += "squashedTop,0,0,0,$outerCyan,$innerAmber"
+                assertTrue("Squashed outer bevel must disperse cyan outward ($outerCyan)", outerCyan < -0.05f)
+                assertTrue("Squashed outer bevel must disperse amber inward ($innerAmber)", innerAmber > 0.02f)
+            } finally {
+                sqCrop.recycle()
+                sqShot.recycle()
+            }
+        } finally {
+            val crop = Bitmap.createBitmap(raised, bounds.left.toInt(), bounds.top.toInt(), bounds.width.toInt(), bounds.height.toInt())
+            File(output, "m3-fold-sweep.png").outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            File(output, "m3-fold-metrics.csv").writeText(metrics.joinToString("\n"))
+            crop.recycle()
+            baseline.recycle()
+            raised.recycle()
+        }
+    }
+
+    @Test fun m3MaterialTracksContinuousLumaAndKeepsNeutralOverhang() {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        val input = mutableStateOf(Color(0xFF222222))
+        val geometryHeight = AtomicReference<Float>()
+        compose.setContent {
+            val page = rememberLayerBackdrop()
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val g = dockGeometry(maxWidth)
+                val h = with(LocalDensity.current) { g.height.toPx() }
+                geometryHeight.set(h)
+                Box(Modifier.fillMaxSize().layerBackdrop(page).drawBehind { drawRect(input.value) })
+                Box(Modifier.width(g.slotWidth(4) * g.pressedWidthRatio).height(g.pressedPillHeight)
+                    .testTag("m3-material")
+                    .drawPlainBackdrop(page, shape = { Capsule() }, effects = {
+                        dockLens(1f, h, Offset.Zero, Offset(2.29f * h, 0.52f * h))
+                    }))
+            }
+        }
+        val bounds = compose.onNodeWithTag("m3-material").fetchSemanticsNode().boundsInWindow
+        val x = bounds.center.x.roundToInt()
+        val centerY = bounds.center.y.roundToInt()
+        val overhangY = (bounds.center.y - 0.547f * geometryHeight.get()).roundToInt()
+        val outsideY = bounds.top.toInt() - 5
+        val metrics = mutableListOf("input,source,center,overhang,chromaSource,chromaCenter")
+        val inputs = (32..224 step 16).map { it.toString() to Color(it, it, it) } +
+            listOf("white" to Color.White, "blue" to Color(72, 123, 229))
+        val centers = mutableListOf<Float>()
+        try {
+            for ((name, color) in inputs) {
+                compose.runOnIdle { input.value = color }
+                val shot = committedDockScreenshot()
+                try {
+                    val source = pixelLuma(shot, x, outsideY)
+                    val center = pixelLuma(shot, x, centerY)
+                    val overhang = pixelLuma(shot, x, overhangY)
+                    val chromaSource = chroma(shot.getPixel(x, outsideY))
+                    val chromaCenter = chroma(shot.getPixel(x, centerY))
+                    metrics += "$name,$source,$center,$overhang,$chromaSource,$chromaCenter"
+                    when (name) {
+                        "32" -> {
+                            assertTrue("Dark center should lift gently ($center vs $source)", (center - source) * 255f in 1f..3f)
+                            assertTrue("Dark overhang should stay close to the page", abs(overhang - source) < 0.03f)
+                        }
+                        "white" -> assertTrue("White overhang should darken slightly", source - overhang in 0.025f..0.080f)
+                        "blue" -> assertTrue("Chroma should survive the veil", chromaCenter / chromaSource in 0.85f..1.02f)
+                    }
+                    if (name != "blue") centers += center
+                } finally {
+                    shot.recycle()
+                }
+            }
+            assertTrue("Luma response should rise continuously across the ramp: $centers",
+                centers.zipWithNext().all { (a, b) -> b - a in 0.025f..0.14f })
+        } finally {
+            File(output, "m3-material-metrics.csv").writeText(metrics.joinToString("\n"))
+        }
+    }
+
+    @Test fun heldAndDraggedLensKeepsDarkBaseTone() {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 33)
+        val selected = mutableIntStateOf(1)
+        val mode = mutableIntStateOf(3)
+        val shift = mutableStateOf(0f)
+        compose.setContent { DockEvidenceScene(selected, mode, shift) }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
         val tabs = compose.onNodeWithTag("dock-tabs")
         val bounds = tabs.fetchSemanticsNode().boundsInWindow
+        val h = bounds.height
+        val metrics = mutableListOf("stage,centerLuma,bareLuma,deltaSrgb")
 
-        fun strokeCenters(): FloatArray {
+        fun probe(stage: String, center: Float) {
             val shot = committedDockScreenshot()
-            return try {
-                val split = (bounds.left + bounds.width * 0.375f).toInt()
-                val row = bounds.center.y.toInt()
-                FloatArray(2) { side ->
-                    val left = if (side == 0) bounds.left.toInt() else split
-                    val right = if (side == 0) split else bounds.right.toInt()
-                    var sumX = 0f
-                    var count = 0
-                    for (y in row - 1..row + 1) {
-                        for (x in left until right) {
-                            val pixel = shot.getPixel(x, y)
-                            if (minOf(android.graphics.Color.red(pixel), android.graphics.Color.green(pixel),
-                                    android.graphics.Color.blue(pixel)) >= 180) {
-                                sumX += x + 0.5f
-                                count++
-                            }
-                        }
-                    }
-                    assertTrue("Expected a visible white stroke on side $side", count > 0)
-                    sumX / count
+            try {
+                fun patch(x: Float): Float {
+                    val left = (x - 0.18f * h).roundToInt()
+                    val right = (x + 0.18f * h).roundToInt()
+                    val top = (bounds.center.y + 0.22f * h).roundToInt()
+                    val bottom = (bounds.center.y + 0.29f * h).roundToInt()
+                    var sum = 0f
+                    for (y in top until bottom) for (px in left until right) sum += pixelLuma(shot, px, y)
+                    return sum / ((right - left) * (bottom - top))
                 }
+                val inside = patch(center)
+                val outside = patch(bounds.left + 0.84f * bounds.width)
+                val delta = (inside - outside) * 255f
+                metrics += "$stage,$inside,$outside,$delta"
+                assertTrue("Dark lens center must stay close to the pressed base at $stage ($delta sRGB)",
+                    delta in -3f..5f)
+                val top = (bounds.center.y - 0.80f * h).roundToInt()
+                val crop = Bitmap.createBitmap(shot, 0, top, shot.width, (1.6f * h).roundToInt())
+                File(output, "dark-interior-$stage.png").outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                crop.recycle()
             } finally {
                 shot.recycle()
             }
         }
 
-        compose.mainClock.autoAdvance = false
         try {
-            val resting = strokeCenters()
             tabs.performTouchInput { down(Offset(width * 0.375f, height / 2f)) }
-            val (pressed, press) = try {
-                advance(350)
-                val progress = tabs.fetchSemanticsNode().config[DockLensPressProgress]
-                assertTrue("Expected a fully lifted lens", progress > 0.92f)
-                strokeCenters() to progress
-            } finally {
-                tabs.performTouchInput { up() }
-            }
-            // Subtract the expansion of the base, so moving the whole row cannot pass this test.
-            val baseScale = 1f + baseExpansion.get() * press
-            for (side in resting.indices) {
-                val sourceX = bounds.center.x + (resting[side] - bounds.center.x) * baseScale
-                val outwardShift = (pressed[side] - sourceX) * (if (side == 0) -1f else 1f)
-                assertTrue("Stroke on side $side should move toward the lens edge ($outwardShift px)",
-                    outwardShift > bounds.height * 0.045f)
-            }
+            advance(400)
+            probe("held", bounds.left + 0.375f * bounds.width)
+            tabs.performTouchInput { moveTo(Offset(width * 0.59f, height / 2f), delayMillis = 64) }
+            advance(400)
+            probe("drag", bounds.left + 0.59f * bounds.width)
+            tabs.performTouchInput { up() }
         } finally {
+            File(output, "dark-interior-metrics.csv").writeText(metrics.joinToString("\n"))
             compose.mainClock.autoAdvance = true
         }
     }
 
-    @Test fun fourCornerIntersectionRainbowDispersionAndZeroGhosting() {
-        assumeTrue("RuntimeShader optical dispersion requires API 33+", android.os.Build.VERSION.SDK_INT >= 33)
-        val selected = mutableIntStateOf(1)
-        val mode = mutableIntStateOf(3)
-        val shift = mutableStateOf(0f)
-        val hostInfo = AtomicReference<Pair<Rect, Float>>()
-        compose.setContent {
-            DockEvidenceScene(selected, mode, shift) { rect, density -> hostInfo.set(rect to density) }
-        }
-        compose.waitForIdle()
-        compose.onNodeWithText("13", useUnmergedTree = true).assertDoesNotExist()
-        compose.mainClock.autoAdvance = false
-        val metrics = mutableListOf("scene,region,minRB,maxRB,spanRB,maxLuma")
-
-        fun measurePatch(bitmap: Bitmap, x0f: Float, x1f: Float, y0f: Float, y1f: Float): FloatArray {
-            val x0 = x0f.toInt().coerceIn(0, bitmap.width - 1)
-            val x1 = x1f.toInt().coerceIn(x0 + 1, bitmap.width)
-            val y0 = y0f.toInt().coerceIn(0, bitmap.height - 1)
-            val y1 = y1f.toInt().coerceIn(y0 + 1, bitmap.height)
-            var minRB = Float.POSITIVE_INFINITY
-            var maxRB = Float.NEGATIVE_INFINITY
-            var maxLuma = 0f
-            var sumLuma = 0f
-            var count = 0
-            for (y in y0 until y1) {
-                for (x in x0 until x1) {
-                    val px = bitmap.getPixel(x, y)
-                    val r = android.graphics.Color.red(px) / 255f
-                    val g = android.graphics.Color.green(px) / 255f
-                    val b = android.graphics.Color.blue(px) / 255f
-                    val rb = r - b
-                    val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                    if (rb < minRB) minRB = rb
-                    if (rb > maxRB) maxRB = rb
-                    if (luma > maxLuma) maxLuma = luma
-                    sumLuma += luma
-                    count++
-                }
-            }
-            return floatArrayOf(minRB, maxRB, maxRB - minRB, maxLuma, sumLuma / count.coerceAtLeast(1))
-        }
-
-        fun saveDockCrop(bitmap: Bitmap, tabsBounds: Rect, density: Float, name: String) {
-            val padY = (tabsBounds.height * 0.44f).toInt()
-            val padLeft = (tabsBounds.height * 0.36f).toInt()
-            val padRight = (tabsBounds.height * 1.56f).toInt()
-            val left = (tabsBounds.left.toInt() - padLeft).coerceIn(0, bitmap.width - 1)
-            val top = (tabsBounds.top.toInt() - padY).coerceIn(0, bitmap.height - 1)
-            val right = (tabsBounds.right.toInt() + padRight).coerceIn(left + 1, bitmap.width)
-            val bottom = (tabsBounds.bottom.toInt() + padY).coerceIn(top + 1, bitmap.height)
-            val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
-            File(output, "$name.png").outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            crop.recycle()
-        }
-
-        fun lensEnvelope(): FloatArray {
-            val (dockRect, density) = checkNotNull(hostInfo.get()) { "Dock host bounds unavailable" }
-            val geometry = dockGeometry((dockRect.width / density).dp)
-            val node = compose.onNodeWithTag("dock-tabs").fetchSemanticsNode()
-            val tabsBounds = node.boundsInWindow
-            val p = node.config[DockLensPressProgress].coerceAtLeast(0f)
-            val slotPos = node.config[DockLensPosition]
-            val scaleX = node.config[DockLensWidthScale]
-            val scaleY = node.config[DockLensHeightScale]
-            val sx = 1f + geometry.baseExpansionX * p
-            val insetPx = geometry.listInsetH.value * density
-            val slotW = geometry.slotWidth(4).value * density
-            val unscaledCx = insetPx + (slotPos + 0.5f) * slotW
-            val lensCx = tabsBounds.left + tabsBounds.width * 0.5f + (unscaledCx - tabsBounds.width * 0.5f) * sx
-            val lensCy = tabsBounds.center.y
-            val lensHalfW = slotW * geometry.restWidthRatio * scaleX * 0.5f
-            val lensHalfH = geometry.pillHeight.value * density * scaleY * 0.5f
-            return floatArrayOf(lensCx, lensCy, lensHalfW, lensHalfH, tabsBounds.height, density)
-        }
-
-        try {
-            // 1. Uniform neutral dark scene (mode 3 = pure #222222): zero background color variation, so all R-B comes
-            //    strictly from the 4-corner bubble x Dock-rail Cauchy prism dispersion.
-            compose.runOnIdle { mode.intValue = 3; selected.intValue = 1 }
-            advance(800)
-            compose.onNodeWithTag("dock-tabs").performTouchInput { down(Offset(width * 0.375f, height / 2f)) }
-            advance(350)
-            assertTrue(compose.onNodeWithTag("dock-tabs").fetchSemanticsNode().config[DockLensPressProgress] > 0.92f)
-            val darkTabsBounds = compose.onNodeWithTag("dock-tabs").fetchSemanticsNode().boundsInWindow
-            val darkEnv = lensEnvelope()
-            val cx = darkEnv[0]; val cy = darkEnv[1]; val hx = darkEnv[2]; val hy = darkEnv[3]
-            val hBase = darkEnv[4]; val density = darkEnv[5]
-            val darkShot = committedDockScreenshot()
-            saveDockCrop(darkShot, darkTabsBounds, density, "prism-corners-dark-slot1")
-
-            val darkCorners = listOf(
-                "TL" to measurePatch(darkShot, cx - 0.92f * hx, cx - 0.45f * hx, cy - 0.99f * hy, cy - 0.52f * hy),
-                "TR" to measurePatch(darkShot, cx + 0.45f * hx, cx + 0.92f * hx, cy - 0.99f * hy, cy - 0.52f * hy),
-                "BL" to measurePatch(darkShot, cx - 0.92f * hx, cx - 0.45f * hx, cy + 0.52f * hy, cy + 0.99f * hy),
-                "BR" to measurePatch(darkShot, cx + 0.45f * hx, cx + 0.92f * hx, cy + 0.52f * hy, cy + 0.99f * hy),
-            )
-            for ((corner, m) in darkCorners) {
-                metrics += "dark-slot1,$corner,${m[0]},${m[1]},${m[2]},${m[3]}"
-                assertTrue("Dark $corner must exhibit cool blue/violet dispersion (minRB=${m[0]})", m[0] < -0.05f)
-                assertTrue("Dark $corner must exhibit warm amber/red dispersion (maxRB=${m[1]})", m[1] > 0.05f)
-                assertTrue("Dark $corner rainbow span too weak (span=${m[2]})", m[2] > 0.14f)
-            }
-            val tc = measurePatch(darkShot, cx - 0.12f * hx, cx + 0.12f * hx, cy - 0.92f * hy, cy - 0.55f * hy)
-            val bc = measurePatch(darkShot, cx - 0.12f * hx, cx + 0.12f * hx, cy + 0.55f * hy, cy + 0.92f * hy)
-            metrics += "dark-slot1,TC,${tc[0]},${tc[1]},${tc[2]},${tc[3]}"
-            metrics += "dark-slot1,BC,${bc[0]},${bc[1]},${bc[2]},${bc[3]}"
-            assertTrue("Top-center horizontal rail must stay neutral silver-white (span=${tc[2]})", tc[2] < 0.045f)
-            assertTrue("Bottom-center horizontal rail must stay neutral silver-white (span=${bc[2]})", bc[2] < 0.045f)
-
-            // Zero neighbor-tab white glyph ghosting inside left/right inner meniscus equators:
-            val leftEq = measurePatch(darkShot, cx - 0.96f * hx, cx - 0.86f * hx, cy - 0.09f * hBase, cy + 0.09f * hBase)
-            val rightEq = measurePatch(darkShot, cx + 0.86f * hx, cx + 0.96f * hx, cy - 0.09f * hBase, cy + 0.09f * hBase)
-            metrics += "dark-slot1,LeftEquator,${leftEq[0]},${leftEq[1]},${leftEq[2]},${leftEq[3]}"
-            metrics += "dark-slot1,RightEquator,${rightEq[0]},${rightEq[1]},${rightEq[2]},${rightEq[3]}"
-            assertTrue("Neighbor left tab white text leaked into bubble (maxLuma=${leftEq[3]})", leftEq[3] < 0.55f)
-            assertTrue("Neighbor right tab white text leaked into bubble (maxLuma=${rightEq[3]})", rightEq[3] < 0.55f)
-
-            // Center reading zone glyph crispness & zero chromatic fringing (unmerged Text node, not full tab slot):
-            val glyphBounds = compose.onNodeWithText("发现", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
-            val glyphStats = measurePatch(darkShot, glyphBounds.left, glyphBounds.right, glyphBounds.top, glyphBounds.bottom)
-            metrics += "dark-slot1,CenterGlyph,${glyphStats[0]},${glyphStats[1]},${glyphStats[2]},${glyphStats[3]}"
-            assertTrue("Center tab glyph must stay bright white (maxLuma=${glyphStats[3]})", glyphStats[3] > 0.92f)
-            assertTrue("Center tab glyph must remain unfringed in reading zone (span=${glyphStats[2]})", abs(glyphStats[2]) < 0.035f)
-            // Uniform interior transparency: no synthetic flat bright center box vs lateral glass or bare pressed bar.
-            val darkCenter = measurePatch(darkShot, cx - 0.22f * hx, cx + 0.22f * hx, cy - 0.28f * hBase, cy - 0.19f * hBase)[4]
-            val darkLeftIn = measurePatch(darkShot, cx - 0.82f * hx, cx - 0.70f * hx, cy - 0.08f * hBase, cy + 0.08f * hBase)[4]
-            val darkRightIn = measurePatch(darkShot, cx + 0.70f * hx, cx + 0.82f * hx, cy - 0.08f * hBase, cy + 0.08f * hBase)[4]
-            val darkBare = measurePatch(
-                darkShot,
-                darkTabsBounds.left + 0.68f * darkTabsBounds.width,
-                darkTabsBounds.left + 0.78f * darkTabsBounds.width,
-                cy - 0.28f * hBase,
-                cy - 0.19f * hBase,
-            )[4]
-            metrics += "dark-slot1,InteriorUniformity,$darkLeftIn,$darkRightIn,$darkBare,$darkCenter"
-            assertTrue("Dark lens center must stay uniform with left interior (center=$darkCenter, left=$darkLeftIn)", abs(darkCenter - darkLeftIn) < 0.025f)
-            assertTrue("Dark lens center must stay uniform with right interior (center=$darkCenter, right=$darkRightIn)", abs(darkCenter - darkRightIn) < 0.025f)
-            assertTrue("Dark lens center must match pressed bare base (center=$darkCenter, bare=$darkBare)", abs(darkCenter - darkBare) < 0.025f)
-            // 360° contour symmetry locks integer backdrop padding (no clipped right/bottom dark rim).
-            val darkContour = measureLensContour(darkShot, darkTabsBounds, cx, cy, hx, hy, hBase)
-            val darkTopDip = darkContour.topOverhang - darkContour.topMin
-            val darkBottomDip = darkContour.bottomOverhang - darkContour.bottomMin
-            val darkLrDiff = abs(darkContour.leftMin - darkContour.rightMin)
-            val darkTbDiff = abs(darkContour.topMin - darkContour.bottomMin)
-            metrics += "dark-slot1,ContourMin,${darkContour.leftMin},${darkContour.rightMin},${darkContour.topMin},${darkContour.bottomMin}"
-            metrics += "dark-slot1,ContourDip,$darkTopDip,$darkBottomDip,$darkLrDiff,$darkTbDiff"
-            assertTrue("Dark lens left contour must dip below interior (leftMin=${darkContour.leftMin}, leftIn=$darkLeftIn)", darkLeftIn - darkContour.leftMin > 0.03f)
-            assertTrue("Dark lens right contour must dip below interior (rightMin=${darkContour.rightMin}, rightIn=$darkRightIn)", darkRightIn - darkContour.rightMin > 0.03f)
-            assertTrue("Dark lens L/R equator contour minima must stay symmetric (left=${darkContour.leftMin}, right=${darkContour.rightMin}, diff=$darkLrDiff)", darkLrDiff <= 0.03f)
-            assertTrue("Dark lens top outer contour must dip below overhang (topMin=${darkContour.topMin}, ovh=${darkContour.topOverhang}, dip=$darkTopDip)", darkTopDip > 0.02f)
-            assertTrue("Dark lens bottom outer contour must dip below overhang without clipping (bottomMin=${darkContour.bottomMin}, ovh=${darkContour.bottomOverhang}, dip=$darkBottomDip)", darkBottomDip > 0.02f)
-            assertTrue("Dark lens T/B outer contour minima must stay symmetric (top=${darkContour.topMin}, bottom=${darkContour.bottomMin}, diff=$darkTbDiff)", darkTbDiff <= 0.03f)
-            darkShot.recycle()
-
-            // Measure both side arcs while sweeping across white glyphs on the neutral background.
-            // Requiring an area of both colors distinguishes a refracted stroke from an antialias fringe.
-            val peakStrokeArea = FloatArray(2)
-            for (step in 1..8) {
-                compose.onNodeWithTag("dock-tabs").performTouchInput {
-                    moveTo(Offset(width * (0.375f + 0.25f * step / 8), height / 2f), delayMillis = 64)
-                }
-                advance(200)
-                val (crossX, crossY, crossHalfWidth) = lensEnvelope()
-                val shot = committedDockScreenshot()
-                try {
-                    if (step == 4) saveDockCrop(shot, darkTabsBounds, density, "sweep-labels-dark-step4")
-                    for ((edge, direction) in listOf(-1f, 1f).withIndex()) {
-                        val nearX = crossX + direction * crossHalfWidth * 0.60f
-                        val farX = crossX + direction * crossHalfWidth * 1.04f
-                        val left = minOf(nearX, farX).toInt().coerceAtLeast(0)
-                        val right = maxOf(nearX, farX).toInt().coerceAtMost(shot.width)
-                        val top = (crossY - 0.205f * hBase).toInt().coerceAtLeast(0)
-                        val bottom = (crossY + 0.205f * hBase).toInt().coerceAtMost(shot.height)
-                        var warm = 0
-                        var cool = 0
-                        for (y in top until bottom) {
-                            for (x in left until right) {
-                                val pixel = shot.getPixel(x, y)
-                                val red = android.graphics.Color.red(pixel)
-                                val blue = android.graphics.Color.blue(pixel)
-                                if (red > 153 && red - blue > 51) warm++
-                                if (blue > 153 && blue - red > 51) cool++
-                            }
-                        }
-                        val strokeArea = minOf(warm, cool) / (density * density)
-                        peakStrokeArea[edge] = maxOf(peakStrokeArea[edge], strokeArea)
-                    }
-                } finally {
-                    shot.recycle()
-                }
-            }
-            for ((edge, area) in listOf("left", "right").zip(peakStrokeArea.toList())) {
-                assertTrue("The $edge arc must stretch crossed glyphs into warm and cool bands (area=$area dp²)", area > 24f)
-            }
-            compose.onNodeWithTag("dock-tabs").performTouchInput { up() }
-            advance(900)
-
-            // 2. Pure light scene (mode 0 = #E9E7E2) on Slot 2 ("消息"): verify 4-corner rainbow stays visible without clipping.
-            compose.runOnIdle { mode.intValue = 0; selected.intValue = 2 }
-            advance(800)
-            compose.onNodeWithTag("dock-tabs").performTouchInput { down(Offset(width * 0.625f, height / 2f)) }
-            advance(350)
-            val lightTabsBounds = compose.onNodeWithTag("dock-tabs").fetchSemanticsNode().boundsInWindow
-            val lightEnv = lensEnvelope()
-            val lcx = lightEnv[0]; val lcy = lightEnv[1]; val lhx = lightEnv[2]; val lhy = lightEnv[3]; val lDensity = lightEnv[5]
-            val lightShot = committedDockScreenshot()
-            saveDockCrop(lightShot, lightTabsBounds, lDensity, "prism-corners-light-slot2")
-            for ((corner, m) in listOf(
-                "TL" to measurePatch(lightShot, lcx - 0.92f * lhx, lcx - 0.45f * lhx, lcy - 0.99f * lhy, lcy - 0.52f * lhy),
-                "TR" to measurePatch(lightShot, lcx + 0.45f * lhx, lcx + 0.92f * lhx, lcy - 0.99f * lhy, lcy - 0.52f * lhy),
-                "BL" to measurePatch(lightShot, lcx - 0.92f * lhx, lcx - 0.45f * lhx, lcy + 0.52f * lhy, lcy + 0.99f * lhy),
-                "BR" to measurePatch(lightShot, lcx + 0.45f * lhx, lcx + 0.92f * lhx, lcy + 0.52f * lhy, lcy + 0.99f * lhy),
-            )) {
-                metrics += "light-slot2,$corner,${m[0]},${m[1]},${m[2]},${m[3]}"
-                assertTrue("Light $corner rainbow dispersion must remain visible (span=${m[2]})", m[2] > 0.06f)
-            }
-            lightShot.recycle()
-            compose.onNodeWithTag("dock-tabs").performTouchInput { up() }
-            advance(900)
-
-            // 3. Slot 0 left endcap + mid-drag crossing on colorful warm scene (mode 2):
-            compose.runOnIdle { mode.intValue = 2; selected.intValue = 0 }
-            advance(800)
-            compose.onNodeWithTag("dock-tabs").performTouchInput { down(Offset(width * 0.13f, height / 2f)) }
-            advance(350)
-            val warmTabsBounds = compose.onNodeWithTag("dock-tabs").fetchSemanticsNode().boundsInWindow
-            val warmEnv = lensEnvelope()
-            val wcx = warmEnv[0]; val wcy = warmEnv[1]; val whx = warmEnv[2]; val why = warmEnv[3]; val wDensity = warmEnv[5]
-            val endcapShot = committedDockScreenshot()
-            saveDockCrop(endcapShot, warmTabsBounds, wDensity, "prism-corners-warm-slot0-endcap")
-            val trEndcap = measurePatch(endcapShot, wcx + 0.45f * whx, wcx + 0.92f * whx, wcy - 0.99f * why, wcy - 0.52f * why)
-            val brEndcap = measurePatch(endcapShot, wcx + 0.45f * whx, wcx + 0.92f * whx, wcy + 0.52f * why, wcy + 0.99f * why)
-            metrics += "warm-slot0,TR,${trEndcap[0]},${trEndcap[1]},${trEndcap[2]},${trEndcap[3]}"
-            metrics += "warm-slot0,BR,${brEndcap[0]},${brEndcap[1]},${brEndcap[2]},${brEndcap[3]}"
-            assertTrue("Slot 0 TR intersection rainbow span too weak (span=${trEndcap[2]})", trEndcap[2] > 0.14f)
-            assertTrue("Slot 0 BR intersection rainbow span too weak (span=${brEndcap[2]})", brEndcap[2] > 0.14f)
-            endcapShot.recycle()
-
-            for (step in 1..6) {
-                compose.onNodeWithTag("dock-tabs").performTouchInput {
-                    moveTo(Offset(width * (0.13f + step * 0.14f / 6f), height / 2f), delayMillis = 16)
-                }
-                advance(16)
-            }
-            advance(120)
-            val crossShot = committedDockScreenshot()
-            saveDockCrop(crossShot, warmTabsBounds, wDensity, "prism-corners-warm-crossing")
-            crossShot.recycle()
-            compose.onNodeWithTag("dock-tabs").performTouchInput { up() }
-            advance(900)
-        } finally {
-            File(output, "prism-corners-metrics.csv").writeText(metrics.joinToString("\n"))
-            compose.mainClock.autoAdvance = true
-        }
+    private fun chroma(pixel: Int): Float {
+        val r = android.graphics.Color.red(pixel)
+        val g = android.graphics.Color.green(pixel)
+        val b = android.graphics.Color.blue(pixel)
+        return (maxOf(r, g, b) - minOf(r, g, b)) / 255f
     }
 
     @Test fun changingFlatPagePaintUpdatesBaseAndActionBackdrop() {
@@ -1232,20 +1224,22 @@ class DockVisualEvidenceTest {
             metrics += "uniform-light,pressedLeftInLuma,$lightLeftIn"
             metrics += "uniform-light,pressedRightInLuma,$lightRightIn"
             metrics += "uniform-light,pressedBareLuma,$lightBare"
-            assertTrue("Light lens center must stay uniform with left interior (center=$lightCenter, left=$lightLeftIn)", abs(lightCenter - lightLeftIn) < 0.025f)
-            assertTrue("Light lens center must stay uniform with right interior (center=$lightCenter, right=$lightRightIn)", abs(lightCenter - lightRightIn) < 0.025f)
-            assertTrue("Light lens center must match pressed bare base (center=$lightCenter, bare=$lightBare)", abs(lightCenter - lightBare) < 0.025f)
+            assertTrue("M3 light veil must stay close to the pressed base ($lightCenter vs $lightBare)",
+                lightCenter - lightBare in -0.02f..0.055f)
+            assertTrue("M3 light interior must remain symmetric ($lightLeftIn/$lightRightIn)", abs(lightLeftIn - lightRightIn) < 0.08f)
             // Pressed light bare base-bar Fresnel crest clarity (strictly inside the expanded capsule):
             val pressedSy = 1f + lightGeometry.baseExpansionY * pressedP
             val pressedBaseTop = ceil(cy - 0.5f * h * pressedSy).toInt()
             val pressedBaseBot = floor(cy + 0.5f * h * pressedSy).toInt()
+            val nearField = meanLuma(pressedLightShot, tabsBounds.left + 0.22f * w, tabsBounds.left + 0.30f * w,
+                cy - 0.39f * h, cy - 0.32f * h)
             val pressedRailBand = (0.027f * h).roundToInt().coerceAtLeast(3)
             val pressedTopPeak = maxLuma(pressedLightShot, tabsBounds.left + 0.22f * w, tabsBounds.left + 0.30f * w, pressedBaseTop.toFloat(), (pressedBaseTop + pressedRailBand).toFloat())
             val pressedBotPeak = maxLuma(pressedLightShot, tabsBounds.left + 0.22f * w, tabsBounds.left + 0.30f * w, (pressedBaseBot - pressedRailBand).toFloat(), pressedBaseBot.toFloat())
             metrics += "uniform-light,pressedTopRailPeak,$pressedTopPeak"
             metrics += "uniform-light,pressedBottomRailPeak,$pressedBotPeak"
-            assertTrue("Pressed light top crest must stand clearly above bare glass (peak=$pressedTopPeak, bare=$lightBare)", pressedTopPeak > lightBare + 0.10f)
-            assertTrue("Pressed light bottom crest must stand clearly above bare glass (peak=$pressedBotPeak, bare=$lightBare)", pressedBotPeak > lightBare + 0.09f)
+            assertTrue("Pressed light top crest must stand clearly above bare glass (peak=$pressedTopPeak, bare=$lightBare)", pressedTopPeak > nearField + 0.08f)
+            assertTrue("Pressed light bottom crest must stand clearly above bare glass (peak=$pressedBotPeak, bare=$lightBare)", pressedBotPeak > nearField + 0.07f)
             // 360° contour symmetry & clean upper-arc exterior (no dirty black lens shadow above center text):
             val lightContour = measureLensContour(pressedLightShot, tabsBounds, lightLensCx, cy, lightLensHx, lightLensHy, h)
             val lightTopDip = lightContour.topOverhang - lightContour.topMin
@@ -1274,11 +1268,13 @@ class DockVisualEvidenceTest {
             assertTrue("Light lens T/B outer contour minima must stay symmetric (top=${lightContour.topMin}, bottom=${lightContour.bottomMin}, diff=$lightTbDiff)", lightTbDiff <= 0.04f)
             assertTrue("Light lens upper-left exterior base bar must stay free of heavy shadow (drop=$upperLeftShadowDrop)", upperLeftShadowDrop < 0.025f)
             assertTrue("Light lens upper-right exterior base bar must stay free of heavy shadow (drop=$upperRightShadowDrop)", upperRightShadowDrop < 0.025f)
+            assertTrue("Cast shadow should favor the lower arcs",
+                minOf(lowerLeftShadowDrop - upperLeftShadowDrop, lowerRightShadowDrop - upperRightShadowDrop) > 0.02f)
             val lensBottomY = cy + 0.597f * h
             val pressedLightLensYShadow = meanLuma(pressedLightShot, tabsBounds.left + 0.56f * w, tabsBounds.left + 0.69f * w, lensBottomY + 0.02f * h, lensBottomY + 0.09f * h)
             val dropletShadowBoost = idleLightLensYShadow - pressedLightLensYShadow
             metrics += "uniform-light,dropletCastShadowBoost,$dropletShadowBoost"
-            assertTrue("Lifted droplet shadow should be visible and restrained ($dropletShadowBoost)", dropletShadowBoost in 0.025f..0.10f)
+            assertTrue("Lifted droplet shadow should be visible and restrained ($dropletShadowBoost)", dropletShadowBoost in 0.018f..0.065f)
             pressedLightShot.recycle()
             compose.onNodeWithTag("dock-tabs").performTouchInput { up() }
             advance(900)
@@ -1456,7 +1452,7 @@ class DockLiveEvidenceTest {
         val mode = mutableIntStateOf(3)
         val shift = mutableStateOf(0f)
         val bounds = AtomicReference<Pair<Rect, Float>>()
-        val output = File(instrumentation.targetContext.getExternalFilesDir(null), "dock-evidence").apply { mkdirs() }
+        val output = dockEvidenceDirectory()
         val timeline = File(output, "live-input.jsonl").bufferedWriter()
         val origin = SystemClock.uptimeMillis()
         fun log(data: String) { synchronized(timeline) { timeline.write("{\"uptimeMs\":${SystemClock.uptimeMillis()},\"elapsedMs\":${SystemClock.uptimeMillis()-origin},$data}\n"); timeline.flush() } }

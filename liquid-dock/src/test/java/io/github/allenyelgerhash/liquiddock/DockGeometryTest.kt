@@ -1,8 +1,10 @@
 package io.github.allenyelgerhash.liquiddock
 
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import io.github.allenyelgerhash.liquiddock.internal.dockLensScaleX
-import io.github.allenyelgerhash.liquiddock.internal.dockLensScaleY
+import io.github.allenyelgerhash.liquiddock.internal.DockMotion
+import io.github.allenyelgerhash.liquiddock.internal.dockMotionDimensions
+import io.github.allenyelgerhash.liquiddock.DockBottomGap
 import io.github.allenyelgerhash.liquiddock.dockClear
 import io.github.allenyelgerhash.liquiddock.dockGeometry
 import io.github.allenyelgerhash.liquiddock.dockOccupiedHeight
@@ -34,20 +36,37 @@ class DockGeometryTest {
             val g = dockGeometry(width.dp)
             assertTrue(dockOccupiedHeight(width.dp) > g.maxPillHeight)
             assertTrue(dockClear(width.dp) > dockOccupiedHeight(width.dp))
-            assertEquals(g.height.value + g.opticalInset.value * 2 + 12f, dockOccupiedHeight(width.dp).value, 0.001f)
+            assertEquals(g.height.value + g.opticalInset.value * 2 + DockBottomGap.value, dockOccupiedHeight(width.dp).value, 0.001f)
         }
+        val narrowWithoutAction = dockGeometry(280.dp, hasAction = false)
+        assertEquals(narrowWithoutAction.layoutHeight + DockBottomGap, dockOccupiedHeight(280.dp, hasAction = false))
+        assertEquals(dockOccupiedHeight(280.dp, hasAction = false) + 30.dp, dockClear(280.dp, hasAction = false))
     }
 
     @Test fun fastTravelLengthensAndFlattensWithinCapturedEnvelope() {
         for (width in intArrayOf(320, 360, 393, 411, 430, 480, 600)) {
             val g = dockGeometry(width.dp)
-            val rest = g.pressedPillHeight / g.pillHeight
-            assertTrue(dockLensScaleX(rest, 30f, g) > dockLensScaleX(rest, 0f, g))
-            assertTrue(dockLensScaleY(rest, 30f, g) < dockLensScaleY(rest, 0f, g))
-            assertEquals(dockLensScaleX(rest, 30f, g), dockLensScaleX(rest, -30f, g), 0.0001f)
-            assertTrue(g.slotWidth(4) * g.restWidthRatio * dockLensScaleX(rest, 30f, g) <= g.maxPillWidth(4))
-            assertEquals(1f, dockLensScaleY(1f, 0f, g), 0.0001f)
-            assertTrue("spring release allows subtle jelly squash", dockLensScaleY(0.97f, 0f, g) in 0.95f..0.99f)
+            val dimensions = Density(3f).dockMotionDimensions(g, 4, hasAction = true)
+            fun sweep(from: Float, to: Float): Float {
+                val motion = DockMotion(dimensions, from)
+                motion.lift()
+                repeat(120) { motion.step(1f / 120f) }
+                val held = motion.frame
+                motion.drag(to, to)
+                var widest = held.width.position
+                var shortest = held.height.position
+                repeat(60) {
+                    val frame = motion.step(1f / 120f)
+                    widest = maxOf(widest, frame.width.position)
+                    shortest = minOf(shortest, frame.height.position)
+                    assertTrue("Capture width at $width dp", frame.width.position <= dimensions.maxWidth)
+                    assertTrue("Capture height at $width dp", frame.height.position <= dimensions.maxHeight)
+                }
+                assertTrue(widest > held.width.position)
+                assertTrue(shortest < held.height.position)
+                return widest
+            }
+            assertEquals(sweep(1f, 3f), sweep(2f, 0f), 0.001f)
         }
     }
 

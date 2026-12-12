@@ -1,10 +1,10 @@
 # Optics
 
-The same G2 capsule contour drives Compose drawing and shader-space sampling. The signed distance `sdG2Capsule` is negative inside, zero at the silhouette and positive outside. The gradient supplies a normal without discontinuities on the shoulder. The signed distance degenerates to a circle when both half extents match, so the same base material works on the circular action.
+The stationary base and action use the G2 contour for Compose drawing and shader-space sampling. The signed distance `sdG2Capsule` is negative inside, zero at the silhouette and positive outside. The gradient supplies a normal without discontinuities on the shoulder. The signed distance degenerates to a circle when both half extents match, so the same base material works on the circular action.
 
 ## Base and action
 
-Backdrop applies vibrancy, blur and a depth-enabled lens before the base shader remaps transmission and scattering. On API 33+, blur is `0.090 * H` and the Backdrop lens uses `(0.205 * H, 0.28 * H)`. Pressing adjusts transmittance and small-angle scattering uniformly across the base. The local resting selection is luminance adaptive and uses `1 − smoothstep(-0.80, 0.80, pillSd)` in pixel space.
+Backdrop applies vibrancy, blur and a depth-enabled lens before the base shader remaps transmission and scattering. On API 33+, blur is `0.090 * H` and the Backdrop lens uses `(0.205 * H, 0.28 * H)`. Pressing adjusts transmittance and small-angle scattering. An active horizontal Gaussian follows the bubble with width `0.536H` to `0.937H` by local BT.709 luma, adding up to 2.0 encoded sRGB levels in dark scenes and 5.0 in bright scenes with chroma protection (`1 − 0.45 * clamp(chroma / (60/255), 0, 1)`) and a `0.65 * (1 − rgb)` headroom cap. Resting glass and the circular action keep `glassMix = 0` and are unaffected. The local resting selection is luminance adaptive and uses `1 − smoothstep(-0.80, 0.80, pillSd)` in pixel space.
 
 | Term | Formula or parameters |
 | --- | --- |
@@ -20,40 +20,22 @@ Backdrop applies vibrancy, blur and a depth-enabled lens before the base shader 
 
 The grazing term rolls off near the equator and leaves the 30–45° shoulders transparent. Fresnel strength is mirrored left to right, while the upper crest and inner bevel are brighter than the lower equivalents. The first derivative is continuous at the soft knee. This retains a visible inner gradient over light backgrounds. A multiplicative darker edge and a soft inner brightening shape the bevel.
 
-## Raised lens over page and base
+## M3 raised capsule
 
-The centered dome provides about 1.18× magnification where its central mask is strongest. Toward the edge, the shader pulls background rays into a contact-zero Snell-style meniscus. In the shader's normalized depth coordinate, the displacement along the normal is `S = 0.84 * dHat * uM² * (1 − 0.06 * sideFactor) * b * lift`. The sampling coordinate is `p + central + grad * S`. Because `S(0) = 0`, the contour avoids a jump at the edge. The fitted meniscus narrows into the upper and lower rails and follows the endcaps without sticking to them.
+Both layers, the cast shadow cutout and the label clip use the same G2 continuous `Capsule()` contour as the base bar, paired with `sdG2Capsule` and `gradG2Capsule` in shader space. Let `H` be the frozen base height in px, `sdf = sdG2Capsule(p, halfSize)`, `n = gradG2Capsule(p, halfSize)`, `t = (n.y, −n.x)`, `d = max(−sdf, 0)` and `dv = n * max(min(halfSize.x, halfSize.y) + sdf, 0)`. The incoming backdrop is already in working color space. The shaders convert its unpremultiplied colors through linear sRGB into encoded sRGB for optics, then return premultiplied working-space pixels. While the foreground lens is mounted, the base suppresses its static rest-sized dark selection pill and `DockRefractionShader` applies that same luminance-adaptive tint (`applySelectionTint`) in encoded sRGB directly across the morphing capsule body at weight `1 − clamp(a, 0, 1)` just beneath the outer specular ridge; when unmounted, `DockBaseGlassShader` converts only covered pill pixels (`pillMask > 0.001`) through encoded sRGB for `applySelectionTint` so handoff matches across sRGB, wide-gamut and linear working spaces. Because every refraction, dispersion, shading and specular term already scales directly with `a`, the pass outputs `body` without a second outer `mix` against `sampleSrgb(p)`, avoiding quadratic (`a²`) fade collapse so each term converges smoothly to the tinted capture as `a → 0`.
 
-The intersections between the lens silhouette and the base boundary gate seven Cauchy spectral bands. The output mixes a symmetric achromatic kernel and the spectral sample 50/50. The strongly refracted rail gets a restrained prismatic caustic. The cold inner and warm outer sheen is much weaker on the horizontal crowns, with a red-minus-blue span under 0.045 in the calibration checks. It fades to zero at the equators. A luminance-adaptive graphite line traces the outline and a narrow directional lip peaks within an approximate 1.2–1.5% of H FWHM.
+| Term | M3 sample coordinates or treatment |
+| --- | --- |
+| Base meniscus | `p + 0.1221·a·dv·(1 − u²)`, with `u = clamp(1 − d/(0.128H), 0, 1)`. Outward ray sampling contracts the captured rails smoothly inward across the G2 shoulders. |
+| Base spectrum | Let `U = 1 − smoothstep(0.070H, 0.128H, d)`, `C = smoothstep(0.45, 0.88, abs(n.y))`, `hemi = n.y > 0 ? −1 : 1` and `strength = U·clamp(4a, 0, 1)`. Sample about the meniscus coordinate using dispersion `H·a·U·(−0.001n − mix(0.0175, 0.042, C)·t)` and blend weight `strength·mix(0.96, 0.50, C)·(1 − T)`. Here `T = smoothstep(0.030H, 0.070H, halfSize.y − baseHalfSize.y)·C` measures crown lift above the bar and `I = hemi·normalize(1, 0.07)` gives a single 180° rotationally symmetric grazing direction for both the upper and lower crowns. At full lift the meniscus supplies the bent rail and the unified crown return supplies its dispersed light. |
+| Shallow crown fold | Let `V = 1 − smoothstep(0.012H, 0.048H, d)` and `cov = a·smoothstep(0, 0.006H, d)`. When compressed (`T = 0`), sample inward at `p − 0.011H·a·V·n` with dispersion `−H·a·V·(0.032·(1 − smoothstep(0.14, 0.40, abs(n.x)))·n + 0.030·t)`, primary aperture `rimDisp / 12`, tangential aperture `0.004H·V·t` and blend weight `0.90·cov·V·C`. At a squashed crown the radial component separates cyan outward and amber inward without discrete 7-tap banding. |
+| Lifted crown return | Share the same incidence law `I = hemi·normalize(1, 0.07)` on both crowns (`(p, n, t) → (−p, −n, −t)` leaves the field invariant). Estimate curvature `κ` from the second difference of the G2 distance across `p ± 0.16H·t`. A tangential excursion `s` needs approximately `κs²/2` of depth, so each pupil endpoint contracts to `s / sqrt(1 + κs²/(2d))` around `−0.80·(I·t)·0.16H` and the surviving width scales intensity. Its angular response is Gaussian in `abs(I·n)` (center `0.31`, width `0.125`), weighted across the shoulder by `cov·smoothstep(0.025, 0.17, abs(n.x))·U·gaussian(d / (0.12H))`. |
+| Crown ray path & blend | Start at `q = p + d·n` and offset by `(0, hemi·gap)` where `gap` is the clearance above `baseHalfSize` capped at `0.085H` with a `0.006H` soft knee at contact. For each spectral offset `s`, follow the surface by `s·t − κs²·n/2` and the locally reflected incident direction for `0.73d`, using its derivative `−2κ((I·t)n + (I·n)t)`. Rejoin the meniscus continuously across both crossings via `rejoin = 1 − smoothstep(−w_y, w_y, clearance)` (with `w_y = max(abs(t.y)·span·fraction, 0.006H)`), interpolating coordinates, dispersion and transverse aperture toward `src`, `baseDisp` and `0.0078H·a·U·n` before integrating. Weight intensity smoothly by `inward = smoothstep(−0.65, 0.65, hemi·reflected.y)` (`mix(0.68, 0.98, inward)` along the return arc and `mix(0.58, 0.96, inward)` on the rejoined crossing) so the dominant diagonal (top-right / bottom-left) matches the reference while the opposing corner stays continuous. Blend with the shallow fold by `T`; for `Δ = rimBase − refr`, add `rimBlend·(Δ − (1 − V)·luma709(Δ))` (clamped to encoded sRGB) and mix alpha by `rimBlend·V`. |
+| Label zoom | `1 + 0.1562a` about each transformed slot center. Neighboring windows blend from the transparent label capture and inherit the base transform once. |
+| Label fold | `p − 0.1694H·a·u^2.19·(n.x, 0.84n.y)`, with `u = clamp(1 − d/(0.2257H), 0, 1)`. At full strength the side mapping folds about `0.0771H` inward from the rim. |
+| Label spectrum | 9-node normalized Gaussian spectrum (`18` interleaved grazing taps when `strength > 0.01`), dispersion `H·a·(−0.0032n + 0.0260t)·u^1.15`, preserving opposite chiral arcs without discrete stripe artifacts. |
+| Contact trench | Symmetric Gaussian at `sdf = 0` with `σ = 0.0062H`, softer at the vertical crowns (`crown = 0.50 − 0.02wL`) and crisper at the lateral equator (`gain = 0.42 − 0.14wL`; label pass uses midpoint `0.35`, `wL = 0.5`). |
 
-The page/base taps sample at `pRefracted + offset * dispVec`. The shader forms `dispVec` from the corner-rail normal and the tangent/normal contribution of the contact-zero meniscus. Its corner amplitude is `0.052 * b * lift * edgeTaper * cornerPrism`.
+`a` is effective `glassMix`. Both spectral kernels normalize the weights of each channel to one. Each active backdrop spectrum uses seven nodes (14 taps). On the crown bevel and unified lifted return, each node spans `λ ± 1/12` along the dispersion path (`rimDisp / 12`) to match half the adjacent-node stride and prevent discrete stripe aliasing, while alternating the transverse grazing pair sign (`0.004H·V·t` in the shallow fold, blending to the reflected incident-angle width `0.10` along the return arc and `0.0078H·a·U·n` across the rejoined crossing). A uniform capture therefore contributes the same color across the arc. The base meniscus pass uses radial and tangential offsets `(0.0058H, 0.0074H)·strength`. Label ink uses `0.0082H / 0.0088H` at full bevel strength. Pixels inside the central reading zone bypass the spectral kernels completely (single tap), and lifted crown pixels skip the secondary spectrum whenever `rimBlend ≤ 0.001`. Label interpolation and spectral integration operate in premultiplied space.
 
-| Offset | Red | Green | Blue | Achromatic |
-| ---: | ---: | ---: | ---: | ---: |
-| −1 | 0.06 | 0 | 0.28 | 0.10 |
-| −0.667 | 0.02 | 0.09 | 0.32 | 0.13 |
-| −0.333 | 0.02 | 0.22 | 0.24 | 0.17 |
-| 0 | 0.09 | 0.34 | 0.12 | 0.20 |
-| +0.333 | 0.21 | 0.24 | 0.04 | 0.17 |
-| +0.667 | 0.30 | 0.11 | 0 | 0.13 |
-| +1 | 0.30 | 0 | 0 | 0.10 |
-
-## Independent label pass
-
-The transparent glyph and badge image has its own approximately 1.18× dome and outward edge stretch. Dispersion uses `dispPx = 0.058 * b * dispBand * liftActive`, with a sampling direction proportional to `0.92 * tangent + 0.25 * grad`. Eleven premultiplied taps generate continuous color separation. The RGB result mixes 88% spectral with 12% symmetric achromatic sampling and uses the same achromatic alpha kernel.
-
-| Offset | Red | Green | Blue |
-| ---: | ---: | ---: | ---: |
-| −1.0 | 0.000 | 0.005 | 0.160 |
-| −0.8 | 0.000 | 0.025 | 0.195 |
-| −0.6 | 0.005 | 0.065 | 0.205 |
-| −0.4 | 0.015 | 0.125 | 0.180 |
-| −0.2 | 0.035 | 0.175 | 0.130 |
-| 0 | 0.075 | 0.210 | 0.075 |
-| +0.2 | 0.130 | 0.175 | 0.035 |
-| +0.4 | 0.180 | 0.125 | 0.015 |
-| +0.6 | 0.205 | 0.065 | 0.005 |
-| +0.8 | 0.195 | 0.025 | 0.000 |
-| +1.0 | 0.160 | 0.005 | 0.000 |
-
-For both passes, `clampToG2Capsule` constrains every spectral tap to the capsule interior (`sdG2Capsule <= 0`). This keeps sampled text and color inside the lens. The foreground and label rim share the contour and rounded placement. The label pass grades its graphite edge with luminance, so the distorted strokes remain readable as they enter and leave the lens.
+The backdrop pass measures local `L_dock` at five points inside the expanded bar and maps `wL = smoothstep(0.35, 0.70, L_dock)`. Because the captured base already holds the pressed transmission and light proximity halo, the body applies only a restrained chroma-protected (`1 − 0.70 * clamp(chroma / 0.30, 0, 1)`) dark lift of up to `2.0/255` and forward scatter of up to `6%` tapered across the `0..0.1720H` inner bevel (`0.06 * wL * (1 − 0.55 * uBev)`), followed by a `9.5%` directional bevel shading roll-off (`uBev^1.25`). A shifted G2 base SDF confines these interior terms to the bar overlap, while the overhang takes a neutral `68/255` veil at up to `5.6%`. A density-stable specular ridge centered at `d = 0.0138H` (masked inside `0.0045H..0.0108H` so it stays behind the outer contact trench, gated onto the upper/lower crowns by `smoothstep(0.35, 0.72, |n.y|)` with zero equator floor so lateral arcs stay cleanly dark inside the trench, `σ = 0.0072H` with a soft inner skirt at `0.013H`, upper/lower vertical bias, an environmental sample `0.0430H` outward, and soft-knee compression) forms a neutral crest over the dispersed rail. Ordinary labels are displayed only outside the G2 lens clip, with the label pass providing the ink inside.

@@ -87,17 +87,12 @@ private suspend inline fun AwaitPointerEventScope.drag(
 private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(
     pointerId: PointerId
 ): PointerInputChange? {
-    var pointer = pointerId
     while (true) {
         val event = awaitPointerEvent()
-        val dragEvent = event.changes.fastFirstOrNull { it.id == pointer } ?: return null
+        val dragEvent = event.changes.fastFirstOrNull { it.id == pointerId } ?: return null
         if (dragEvent.changedToUpIgnoreConsumed()) {
-            val otherDown = event.changes.fastFirstOrNull { it.pressed }
-            if (otherDown == null) {
-                return dragEvent
-            } else {
-                pointer = otherDown.id
-            }
+            // Deliver the new owner's position even if it lifts without another MOVE.
+            return event.changes.fastFirstOrNull { it.pressed } ?: dragEvent
         } else {
             val hasDragged = dragEvent.previousPosition != dragEvent.position
             if (hasDragged) {

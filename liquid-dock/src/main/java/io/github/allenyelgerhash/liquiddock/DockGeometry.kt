@@ -50,10 +50,10 @@ internal data class DockGeometry(
 }
 
 internal fun dockGeometry(stripWidth: Dp, hasAction: Boolean = true): DockGeometry {
-    // Keep the calibrated 308..422dp scale on standard phones; scale down cleanly on narrower panes
-    // (e.g., split-screen or cover screens) so the dock never overflows its container.
-    val effectiveStrip = stripWidth.coerceIn(160.dp, 422.dp)
-    val h = effectiveStrip * (K_STRIP_FILL / K_DOCK_TOTAL)
+    val effectiveStrip = stripWidth.coerceIn(308.dp, 422.dp)
+    val calibratedHeight = effectiveStrip * (K_STRIP_FILL / K_DOCK_TOTAL)
+    val visibleWidthRatio = if (hasAction) K_DOCK_TOTAL else K_DOCK_BODY
+    val h = minOf(calibratedHeight, stripWidth * (K_STRIP_FILL / visibleWidthRatio))
     return DockGeometry(
         stripWidth = stripWidth,
         bodyWidth = h * K_DOCK_BODY,
@@ -66,6 +66,13 @@ internal fun dockGeometry(stripWidth: Dp, hasAction: Boolean = true): DockGeomet
     )
 }
 
-internal val DockBottomGap = 12.dp
-internal fun dockOccupiedHeight(stripWidth: Dp): Dp = dockGeometry(stripWidth).layoutHeight + DockBottomGap
-internal fun dockClear(stripWidth: Dp): Dp = dockOccupiedHeight(stripWidth) + 30.dp
+/** Recommended vertical spacing between the dock layout container and the navigation bar inset. */
+public val DockBottomGap: Dp = 12.dp
+
+/** Total vertical space occupied by the dock container, including its optical overhang and [DockBottomGap]. */
+public fun dockOccupiedHeight(stripWidth: Dp, hasAction: Boolean = true): Dp =
+    dockGeometry(stripWidth, hasAction).layoutHeight + DockBottomGap
+
+/** Recommended bottom clearance for scrollable content displayed behind the dock. */
+public fun dockClear(stripWidth: Dp, hasAction: Boolean = true): Dp =
+    dockOccupiedHeight(stripWidth, hasAction) + 30.dp

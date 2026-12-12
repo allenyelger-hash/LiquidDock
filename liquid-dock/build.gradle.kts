@@ -1,3 +1,4 @@
+import javax.imageio.ImageIO
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -93,4 +94,31 @@ dependencies {
     androidTestImplementation(libs.compose.icons)
     androidTestImplementation(libs.androidx.test.runner)
     debugImplementation(libs.compose.test.manifest)
+}
+
+// Instrumentation assertions finish before Gradle pulls files and uninstalls the APK.
+tasks.register("verifyDockEvidence") {
+    group = "verification"
+    description = "Check the host artifacts from the last full debug optical evidence run."
+    val connectedOutput = layout.buildDirectory.dir(
+        "outputs/connected_android_test_additional_output/debugAndroidTest/connected",
+    )
+    inputs.dir(connectedOutput)
+    mustRunAfter("connectedDebugAndroidTest")
+    doLast {
+        val devices = connectedOutput.get().asFile.listFiles { file -> file.isDirectory }.orEmpty()
+        check(devices.isNotEmpty()) { "Run connectedDebugAndroidTest with dockEvidence=true first." }
+        for (device in devices) {
+            val evidence = device.resolve("dock-evidence")
+            // Cover both the controlled shader fixture and the live-input fixture.
+            for (name in listOf("m3-fold-sweep.png", "live-3-idle.png")) {
+                val image = evidence.resolve(name)
+                check(image.isFile && ImageIO.read(image) != null) { "Missing or unreadable PNG: $image" }
+            }
+            val metrics = evidence.resolve("m3-fold-metrics.csv")
+            check(metrics.isFile && metrics.useLines { it.drop(1).any(String::isNotBlank) }) {
+                "Missing optical measurements: $metrics"
+            }
+        }
+    }
 }

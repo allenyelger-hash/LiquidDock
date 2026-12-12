@@ -96,6 +96,7 @@ public fun LiquidDock(
         onSelect(index)
     }
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        if (maxWidth <= 0.dp) return@BoxWithConstraints
         val geometry = dockGeometry(maxWidth, hasAction = hasAction)
         val density = LocalDensity.current
         val foreground = colors.content
@@ -123,6 +124,7 @@ public fun LiquidDock(
                 onTabSelected = handleSelect,
                 backdrop = supportedBackdrop,
                 tabsCount = tabs.size,
+                hasAction = hasAction,
                 geometry = geometry,
                 modifier = Modifier.width(geometry.bodyWidth),
                 surfaceColor = surfaceColor,

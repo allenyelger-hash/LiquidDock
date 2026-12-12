@@ -2,21 +2,27 @@
 
 LiquidDock fits a screen-space optical transfer to observable behavior. The fitted displacement, color mixing, and falloff are shader parameters. The physical index of refraction and exact touch timing cannot be recovered from these frames.
 
-The reference is a 1290 × 340 crop. Its stream advertises 60fps and averages 53.38fps across 718 frames with variable frame intervals. Extract frames without rewriting timestamps and use presentation timestamps for motion timing. Group static and moving sections using frame differences, then compare corresponding phases of press, travel and release. Measure edges along opposing normals with a subpixel midpoint crossing. Use patch medians and pair samples on both sides to reduce the influence of video compression and chroma subsampling. Treat footage geometry and luminance as measurements and optical model parameters as fitted values.
+When comparing against a reference clip, use the same viewport and density. Compare motion using the video's presentation timestamps. Compare contour crossings in units of `H` and pair luma patches to reduce compression sensitivity.
+
+For Android, use the four-slot base height as `H`. The base is `4.5800H` wide, with `W_rest ≈ 1.3235H` and `W_hold ≈ 1.6895H` derived from the slot widths. The geometry guide gives the remaining dimensions, the interaction guide gives the motion targets and spring constants, and the optics guide lists the normalized shader parameters. [Geometry](GEOMETRY.md) · [Interaction](INTERACTION.md) · [Optics](OPTICS.md)
 
 | Background | Inspect |
 | --- | --- |
-| Dark | Tight outer side line, symmetric shoulders, narrow top/bottom crests with a brighter top, readable white strokes and circular action rim. |
-| Mid and colored | Background hue survives through the glass, chromatic separation is concentrated at intersections and bent strokes, no hard color seam at the shoulders. |
-| Bright | Soft shoulder transitions remain visible across the crown and there is no broad clipping stripe. Raised lens rim remains legible, with no second glyph image around the upper outside arc. |
+| Dark | Inward shoulder and rail bend, narrow trench, thin brighter rim, and readable central white strokes. |
+| Mid and colored | Chroma retention, spectral softening around crossed strokes and badge edges, and a continuous response to changing page luma. |
+| Bright | Clean overhang, restrained neutral veil and lower cast shadow, smooth Fresnel roll-off and no clipping plateau. |
 
-Across all backgrounds, check center magnification with straight marks and glyphs, even overhang, a clear gap around the base endcaps, and continuous symmetric contours. Verify a held press, a slower drag that dwells, a quick sweep, reverse travel, cancellation, external selection, and material handoff back to the resting capsule. A synthetic badge can expose one-sided color displacement or double sampling.
+Run `./gradlew :liquid-dock:testDebugUnitTest assembleDebug lint`. For device evidence run `./gradlew :liquid-dock:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.dockEvidence=true` with an API 33+ device. Use matching viewport bounds and density, freeze the Compose clock for controlled frames, and wait for the renderer to commit before sampling. Gradle copies the PNGs, CSVs and live input timeline to `liquid-dock/build/outputs/connected_android_test_additional_output/debugAndroidTest/connected/<device>/dock-evidence/` on the host before uninstalling the test APK. Copy this folder to keep a particular run across later builds. For manual instrumentation, supply `additionalTestOutputDir` or collect `dock-evidence` from the test app's external files directory before uninstalling.
 
-Compare equal device dimensions, density, host position, labels, and background. Freeze the animation clock for reproducible motion phases and capture after the GPU commits the frame. Full-frame pixel difference and an amplified difference map show renderer parity. Separately use live captures to inspect continuity under real touch input.
+After a full device evidence run, `./gradlew :liquid-dock:verifyDockEvidence` reads back a controlled optical capture, a live gesture capture and the fold measurements from each device's host directory. It can run with the emulator disconnected.
+
+For the M3 measurements, use the generated `m3-fold-metrics.csv`, `m3-fold-sweep.png`, and `m3-squashed-bevel.png` to compare rail displacement and ink width against the unwarped fixture. Compare the sign of `R−B` at the upper and lower stroke ends across the opposing arcs. Use `glyph-luminance.csv` and `bright-fill-handoff.csv` for glyph and fill continuity during handoff, `end-slot-separation-metrics.csv` for the outline gap, and the static rim and shadow metrics for the base and action. Inspect the synthetic step frames and live motion separately for clipping, detached color streaks and unexpected glyph duplication. Repeat at fractional density to check the recording parity. [Capture fixtures and measurement code](../liquid-dock/src/androidTest/java/io/github/allenyelgerhash/liquiddock/DockVisualEvidenceTest.kt)
+
+The primary tuning points are the strain damping ratio (0.22, usable range 0.18–0.30) in `DockMotion.step`, and the `psf` and `dispersion` vectors in the two shaders in `DockLens.kt`. Keep both tangential signs and the spectral weight normalization when adjusting the strength. [Motion implementation](../liquid-dock/src/main/java/io/github/allenyelgerhash/liquiddock/internal/DampedDragAnimation.kt) · [Optics implementation](../liquid-dock/src/main/java/io/github/allenyelgerhash/liquiddock/internal/DockLens.kt)
 
 ## Controlled render measurements
 
-The README figure uses PNG captures and metrics from the four-slot `DockVisualEvidenceTest` fixtures on an Android API 34 emulator. The plots describe those controlled Android renders. The iOS reference video has its own calibration procedure above. [Figure](media/optical-characterization.png) · [Sampled data (CSV)](evidence/optical-characterization.csv)
+The pre-M3 README figure uses PNG captures and metrics from the four-slot `DockVisualEvidenceTest` fixtures on an Android API 34 emulator. The plots describe those controlled Android renders. The iOS reference video has its own calibration procedure above. [Figure](media/optical-characterization.png) · [Sampled data (CSV)](evidence/optical-characterization.csv)
 
 | Panel | Sampling method |
 | --- | --- |

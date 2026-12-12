@@ -16,326 +16,421 @@
  */
 package io.github.allenyelgerhash.liquiddock.internal
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.FloatSpringSpec
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.sin
+import kotlin.math.sqrt
 
-private const val DefaultFrameStepNanos = 16_000_000L
-private const val MaxFrameStepNanos = 64_000_000L
-private const val VelocityIdleTimeoutNanos = 90_000_000L
-private const val InputVelocityDerivativeThreshold = 0.5f
+internal data class SpringState(val position: Float, val velocity: Float = 0f)
+
+internal fun stepSpringExact(
+    q: Float, v: Float, target: Float, w0: Float, zeta: Float, dt: Float,
+): SpringState {
+    val time = dt.coerceIn(1e-5f, 0.05f).toDouble()
+    val w = w0.toDouble()
+    val damping = zeta.toDouble()
+    val x = q.toDouble() - target
+    val velocity = v.toDouble()
+    val decay = damping * w
+    val nextX: Double
+    val nextV: Double
+    when {
+        abs(damping - 1.0) <= 1e-6 -> {
+            val e = exp(-w * time)
+            val c = velocity + w * x
+            nextX = e * (x + c * time)
+            nextV = e * (velocity - w * c * time)
+        }
+        damping < 1.0 -> {
+            val wd = w * sqrt(1.0 - damping * damping)
+            val e = exp(-decay * time)
+            val cs = cos(wd * time)
+            val sn = sin(wd * time)
+            val b = (velocity + decay * x) / wd
+            nextX = e * (x * cs + b * sn)
+            nextV = e * (velocity * cs - (x * wd + b * decay) * sn)
+        }
+        else -> {
+            val r = w * sqrt(damping * damping - 1.0)
+            val s1 = -decay + r
+            val s2 = -decay - r
+            val c1 = (velocity - s2 * x) / (s1 - s2)
+            val c2 = x - c1
+            val e1 = exp(s1 * time)
+            val e2 = exp(s2 * time)
+            nextX = c1 * e1 + c2 * e2
+            nextV = c1 * s1 * e1 + c2 * s2 * e2
+        }
+    }
+    return SpringState((target + nextX).toFloat(), nextV.toFloat())
+}
+
+private const val ReleaseCenterOmega = 11.31f
+private const val GlassLiftOmega = 22.0f
+private const val GlassReleaseOmega = 26.0f
+private const val ReleaseHoldEndSlot = 0.06f
+private const val ReleaseHoldStartSlot = 0.36f
+
+private fun SpringState.step(target: Float, w0: Float, zeta: Float, dt: Float) =
+    stepSpringExact(position, velocity, target, w0, zeta, dt)
+
+private fun SpringState.near(target: Float, tolerance: Float) =
+    abs(position - target) <= tolerance && abs(velocity) <= 4f * tolerance
+
+private fun releaseEnergyRadius(state: SpringState, target: Float): Float =
+    hypot(state.position - target, state.velocity / ReleaseCenterOmega)
+
+private fun releaseTravelHold(distance: Float, slotWidth: Float): Float {
+    if (slotWidth <= 0f) return 0f
+    val t = ((distance / slotWidth - ReleaseHoldEndSlot) /
+        (ReleaseHoldStartSlot - ReleaseHoldEndSlot)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+internal data class DockMotionFrame(
+    val center: SpringState,
+    val width: SpringState,
+    val height: SpringState,
+    val base: SpringState = SpringState(0f),
+    val panel: SpringState = SpringState(0f),
+    val glass: SpringState = SpringState(0f),
+    val isSettled: Boolean = false,
+) {
+    val glassMix: Float get() = glass.position.coerceIn(0f, 1f)
+}
+
+private enum class DockMotionPhase { Idle, Lift, Drag, Release, Tap }
+
+internal class DockMotion(private val dimensions: DockMotionDimensions, initialSlot: Float) {
+    var frame = rest(initialSlot)
+        private set
+    var targetSlot = initialSlot
+        private set
+    private val idle: Boolean get() = phase == DockMotionPhase.Idle
+    var needsFrame = false
+        private set
+    private var phase = DockMotionPhase.Idle
+    private var finger = initialSlot * dimensions.slotWidth
+    private var fingerTrack = frame.center
+    private var area = SpringState(dimensions.restArea)
+    private var strain = SpringState(0f)
+    private var quietFrames = 0
+    private var leadingEdge = SpringState(0f)
+    private var tapDirection = 1f
+    private var tapTime = 0f
+
+    private fun rest(slot: Float) = DockMotionFrame(
+        SpringState(slot * dimensions.slotWidth),
+        SpringState(dimensions.restWidth),
+        SpringState(dimensions.restHeight),
+        isSettled = true,
+    )
+
+    fun lift() {
+        phase = DockMotionPhase.Lift
+        needsFrame = true
+    }
+
+    fun release(slot: Float) {
+        targetSlot = slot
+        phase = DockMotionPhase.Release
+        needsFrame = true
+    }
+
+    fun drag(slot: Float, fingerSlot: Float) {
+        targetSlot = slot
+        finger = fingerSlot * dimensions.slotWidth
+        needsFrame = true
+        if (phase == DockMotionPhase.Drag) return
+        fingerTrack = frame.center
+        area = capsuleAreaState(frame.width, frame.height)
+        val w = frame.width
+        val h = frame.height
+        strain = SpringState(
+            (0.5 * ln(w.position / (h.position * dimensions.holdRatio).toDouble())).toFloat(),
+            0.5f * (w.velocity / w.position - h.velocity / h.position),
+        )
+        phase = DockMotionPhase.Drag
+        needsFrame = true
+    }
+
+    fun tap(slot: Float) {
+        targetSlot = slot
+        val delta = slot * dimensions.slotWidth - frame.center.position
+        tapDirection = if (delta < 0f) -1f else 1f
+        val halfDirection = 0.5f * tapDirection
+        leadingEdge = SpringState(
+            frame.center.position + halfDirection * frame.width.position,
+            frame.center.velocity + halfDirection * frame.width.velocity,
+        )
+        area = capsuleAreaState(frame.width, frame.height)
+        tapTime = 0f
+        phase = DockMotionPhase.Tap
+        needsFrame = true
+    }
+
+    private fun wallOffset() = dimensions.rubberBand(finger - finger.coerceIn(0f, dimensions.lastCenter))
+
+    fun snapToTarget(): DockMotionFrame {
+        val d = dimensions
+        if (phase == DockMotionPhase.Drag || phase == DockMotionPhase.Lift) {
+            val dragging = phase == DockMotionPhase.Drag
+            val wall = if (dragging) wallOffset() else 0f
+            val center = SpringState(targetSlot * d.slotWidth + wall)
+            val panel = d.boundPanel(SpringState(0.25f * wall))
+            fingerTrack = center
+            area = SpringState(d.holdArea)
+            strain = SpringState(wallStrain(wall))
+            val (w, h) = if (dragging) d.dragShape(area, strain)
+                else SpringState(d.holdWidth) to SpringState(d.holdHeight)
+            val width = d.boundWidth(w)
+            frame = DockMotionFrame(d.boundCenter(center, width.position, 1f, panel.position),
+                width, d.boundHeight(h, width.position), SpringState(1f), panel, SpringState(1f))
+        } else {
+            frame = rest(targetSlot)
+            phase = DockMotionPhase.Idle
+        }
+        needsFrame = false
+        quietFrames = 0
+        return frame
+    }
+
+    private fun wallStrain(wall: Float) =
+        -0.06f * (abs(wall) / (0.25f * dimensions.baseHeight)).coerceAtMost(1f)
+
+    fun step(elapsed: Float): DockMotionFrame {
+        if (idle) return frame
+        val dt = elapsed.coerceIn(1e-5f, 0.05f)
+        val d = dimensions
+        val target = targetSlot * d.slotWidth
+        var (center, width, height, base, panel, glass) = frame
+        val lifting = phase == DockMotionPhase.Lift || phase == DockMotionPhase.Drag
+        var panelTarget = 0f
+        var baseTarget = if (lifting) 1f else 0f
+        var shapeQuiet = true
+        when (phase) {
+            DockMotionPhase.Drag -> {
+                val wall = wallOffset()
+                val fingerTarget = finger.coerceIn(0f, d.lastCenter) + wall
+                fingerTrack = fingerTrack.step(fingerTarget, 45f, 1f, dt)
+                center = fingerTrack
+                panelTarget = (0.25f * wall).coerceIn(-d.maxPanelShift, d.maxPanelShift)
+                val speed = abs(fingerTrack.velocity).takeIf { it >= 0.18f * d.baseHeight } ?: 0f
+                val drive = 0.00986f * speed / d.baseHeight + wallStrain(wall)
+                area = area.step(d.holdArea, 25f, 1f, dt)
+                strain = strain.step(drive, 12.24f, 0.22f, dt)
+                // Width and height can be stationary at a hard stop while strain still rings.
+                shapeQuiet = fingerTrack.near(fingerTarget, 0.0001f * d.baseHeight) &&
+                    area.near(d.holdArea, 0.0001f * d.holdArea) && strain.near(drive, 0.0001f)
+                val shape = d.dragShape(area, strain)
+                width = shape.first
+                height = shape.second
+                glass = glass.step(1f, GlassLiftOmega, 1f, dt)
+            }
+            DockMotionPhase.Tap -> {
+                val prevCenterX = center.position
+                val halfDirection = 0.5f * tapDirection
+                leadingEdge = leadingEdge.step(target + halfDirection * d.restWidth, 17.10f, 0.739f, dt)
+                width = stepPulse(width, d.tapWidth, d.restWidth, 0.1524f, 21.40f, 1.555f, 12.54f, 0.532f, dt)
+                area = stepPulse(area, d.holdArea, d.restArea, 0.1327f, 22.55f, 0.954f, 15.31f, 0.860f, dt)
+                width = d.boundWidth(width)
+                height = d.heightForArea(width, area)
+                center = SpringState(leadingEdge.position - halfDirection * width.position, leadingEdge.velocity - halfDirection * width.velocity)
+                val glassRise = (0.158f - tapTime).coerceIn(0f, dt)
+                val glassFall = dt - glassRise
+                if (glassRise > 0f) glass = glass.step(1f, GlassLiftOmega, 1f, glassRise)
+                if (glassFall > 0f) {
+                    val midFraction = (glassRise + 0.5f * glassFall) / dt
+                    val midCenterX = prevCenterX + (center.position - prevCenterX) * midFraction
+                    val travelHold = releaseTravelHold(abs(midCenterX - target), d.slotWidth)
+                    glass = glass.step(travelHold, GlassReleaseOmega, 1f, glassFall)
+                }
+                baseTarget = if (glassRise > 0f) 0.65f else 0f
+                tapTime += dt
+            }
+            else -> {
+                val prevCenter = center
+                center = center.step(target, if (lifting) 45f else ReleaseCenterOmega, if (lifting) 1f else 0.861f, dt)
+                if (lifting) {
+                    width = width.step(d.holdWidth, 22.84f, 0.890f, dt)
+                    height = height.step(d.holdHeight, 29.65f, 1.172f, dt)
+                    glass = glass.step(1f, GlassLiftOmega, 1f, dt)
+                } else {
+                    // Use the midpoint energy radius of the release center spring so hold decays
+                    // monotonically through brisk target-crossing flicks without dipping and
+                    // re-inflating, while shrinking and cross-tinting together near arrival.
+                    val midRadius = 0.5f * (releaseEnergyRadius(prevCenter, target) + releaseEnergyRadius(center, target))
+                    val travelHold = releaseTravelHold(midRadius, d.slotWidth)
+                    width = width.step(d.restWidth + (d.holdWidth - d.restWidth) * travelHold, 25.43f, 0.998f, dt)
+                    height = height.step(d.restHeight + (d.holdHeight - d.restHeight) * travelHold, 17.27f, 0.772f, dt)
+                    baseTarget = travelHold
+                    glass = glass.step(travelHold, GlassReleaseOmega, 1f, dt)
+                }
+            }
+        }
+        val baseDamping = if (lifting || (phase == DockMotionPhase.Tap && baseTarget > 0f)) 0.648f else 0.750f
+        base = base.step(baseTarget, 20.74f, baseDamping, dt)
+        panel = d.boundPanel(panel.step(panelTarget, 20.74f, 0.750f, dt))
+        width = d.boundWidth(width)
+        height = d.boundHeight(height, width.position)
+        center = d.boundCenter(center, width.position, base.position, panel.position)
+        val tolerance = 0.0001f * d.baseHeight
+        val quiet = lifting && shapeQuiet && glass.near(1f, 0.001f) && base.near(1f, 0.001f) &&
+            center.near(frame.center.position, tolerance) &&
+            width.near(frame.width.position, tolerance) &&
+            height.near(frame.height.position, tolerance) &&
+            panel.near(panelTarget, tolerance)
+        quietFrames = if (quiet) quietFrames + 1 else 0
+        if (quietFrames >= 4) {
+            glass = SpringState(1f)
+            needsFrame = false
+        }
+        frame = DockMotionFrame(center, width, height, base, panel, glass)
+        if (!lifting && glass.near(0f, 0.001f) &&
+            center.near(target, 0.001f * d.baseHeight) &&
+            width.near(d.restWidth, 0.001f * d.baseHeight) &&
+            height.near(d.restHeight, 0.001f * d.baseHeight) &&
+            base.near(0f, 0.001f) && panel.near(0f, 0.001f * d.baseHeight)
+        ) {
+            frame = rest(targetSlot)
+            phase = DockMotionPhase.Idle
+            needsFrame = false
+        }
+        return frame
+    }
+
+    private fun stepPulse(
+        state: SpringState, peak: Float, rest: Float, turn: Float,
+        riseW: Float, riseZ: Float, fallW: Float, fallZ: Float, dt: Float,
+    ): SpringState {
+        val rise = (turn - tapTime).coerceIn(0f, dt)
+        val charged = if (rise > 0f) state.step(peak, riseW, riseZ, rise) else state
+        val fall = dt - rise
+        return if (fall > 0f) charged.step(rest, fallW, fallZ, fall) else charged
+    }
+}
 
 internal class DampedDragAnimation(
     private val animationScope: CoroutineScope,
-    val initialValue: Float,
-    val valueRange: ClosedRange<Float>,
-    val visibilityThreshold: Float,
-    val initialScale: Float,
-    val pressedScale: Float,
-    val onDragStarted: DampedDragAnimation.(position: Offset) -> Unit,
-    val onDragStopped: DampedDragAnimation.() -> Unit,
-    val onDragCancelled: DampedDragAnimation.() -> Unit,
-    val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
+    private val dimensions: DockMotionDimensions,
+    initialSlot: Float,
+    private val onDispose: () -> Unit,
+    private val onDragStarted: DampedDragAnimation.(Offset) -> Unit,
+    private val onDragStopped: DampedDragAnimation.() -> Unit,
+    private val onDragCancelled: DampedDragAnimation.() -> Unit,
+    private val onDrag: DampedDragAnimation.(Offset) -> Unit,
 ) {
+    private val motion = DockMotion(dimensions, initialSlot)
+    private var loop: Job? = null
+    private var downX = 0f
+    private var disposed = false
 
-    private val tapValueSpec =
-        FloatSpringSpec(dampingRatio = 0.82f, stiffness = 600f, visibilityThreshold = visibilityThreshold)
-    private val dragValueSpec =
-        FloatSpringSpec(dampingRatio = 0.92f, stiffness = 1600f, visibilityThreshold = visibilityThreshold)
-    private val inputVelocityTrackSpec =
-        FloatSpringSpec(dampingRatio = 1f, stiffness = 1800f, visibilityThreshold = 0.01f)
-    private val inputVelocityDecaySpec =
-        FloatSpringSpec(dampingRatio = 0.65f, stiffness = 320f, visibilityThreshold = visibilityThreshold * 10f)
-    private val pressProgressAnimationSpec =
-        spring(0.94f, 430f, 0.001f)
-    private val scaleXAnimationSpec =
-        spring(0.92f, 420f, 0.001f)
-    private val scaleYAnimationSpec =
-        spring(0.94f, 420f, 0.001f)
-    private val releasePressAnimationSpec =
-        spring(0.90f, 460f, 0.001f)
-    private val releaseScaleXAnimationSpec =
-        spring(0.78f, 470f, 0.001f)
-    private val releaseScaleYAnimationSpec =
-        spring(0.76f, 470f, 0.001f)
-
-    private val pressProgressAnimation =
-        Animatable(0f, 0.001f)
-    private val clarityAnimation = Animatable(0f, 0.001f)
-    private val scaleXAnimation =
-        Animatable(initialScale, 0.001f)
-    private val scaleYAnimation =
-        Animatable(initialScale, 0.001f)
-
-    // Keep superseded work cancelled so a previous release cannot shrink a new press, while
-    // value/velocity loops integrate across frames without cancelling at frame-0 on 60-240Hz MOVE streams.
-    // The composition-owned scope cancels all of these on disposal.
-    private var valueJob: Job? = null
-    private var velocityJob: Job? = null
-    private var pressJob: Job? = null
-    private var releaseJob: Job? = null
-
-    private var currentValue by mutableFloatStateOf(initialValue)
-    private var currentValueVelocity by mutableFloatStateOf(0f)
-    private var requestedValue by mutableFloatStateOf(initialValue)
-    private var useTightDragSpring = false
-
-    private var currentInputVelocity by mutableFloatStateOf(0f)
-    private var currentInputVelocityDerivative = 0f
-    private var requestedInputVelocity = 0f
-    private var inputVelocityDecaying = false
-    private var inputMoveSeq = 0L
-
-    var isPressed by mutableStateOf(false)
+    var frame by mutableStateOf(motion.frame)
         private set
-    private var isDragging = false
+    var isPressed = false
+        private set
+    var isDragging = false
+        private set
+    var releaseSequence by mutableIntStateOf(0)
+        private set
+    val value: Float get() = frame.center.position / dimensions.slotWidth
+    val targetValue: Float get() = motion.targetSlot
 
-    private val velocityTracker = VelocityTracker()
-
-    val value: Float get() = currentValue
-    val progress: Float get() = (value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1f)
-    val targetValue: Float get() = requestedValue
-    val pressProgress: Float get() = pressProgressAnimation.value
-    val clarity: Float get() = clarityAnimation.value
-    val scaleX: Float get() = scaleXAnimation.value
-    val scaleY: Float get() = scaleYAnimation.value
-    // A tap also has travel velocity even though it has no MOVE events. Use the
-    // dominant signed velocity, without adding the same drag movement twice.
-    val velocity: Float get() = if (abs(currentValueVelocity) > abs(currentInputVelocity))
-        currentValueVelocity.coerceIn(-40f, 40f) else currentInputVelocity
-
-    val modifier: Modifier = Modifier.pointerInput(Unit) {
+    val modifier = Modifier.pointerInput(this) {
         inspectDragGestures(
             consume = true,
-            onDragStart = { down ->
-                handleDragStart(down.position, down.uptimeMillis)
-            },
-            onDragEnd = {
-                handleDragEnd()
-            },
-            onDragCancel = {
-                handleDragCancel()
-            }
-        ) { change, dragAmount ->
-            handleDrag(size, dragAmount, change.position, change.uptimeMillis)
-        }
+            onDragStart = { handleDragStart(it.position) },
+            onDragEnd = { handleDragEnd() },
+            onDragCancel = { handleDragCancel() },
+        ) { change, _ -> handleDrag(change.position) }
     }
 
-    internal fun handleDragStart(position: Offset, uptimeMillis: Long = 0L) {
+    fun handleDragStart(position: Offset) {
         isPressed = true
         isDragging = false
-        velocityTracker.resetTracking()
-        velocityTracker.addPosition(uptimeMillis, position)
+        downX = position.x
         onDragStarted(position)
-        press()
     }
 
-    internal fun handleDrag(
-        size: IntSize,
-        dragAmount: Offset,
-        position: Offset,
-        uptimeMillis: Long,
-    ) {
-        if (dragAmount.x != 0f) {
-            isDragging = true
-        }
-        onDrag(size, dragAmount)
-        if (dragAmount != Offset.Zero) {
-            velocityTracker.addPosition(uptimeMillis, position)
-            val slotsPerSecond = velocityTracker.calculateVelocity().x / size.width.coerceAtLeast(1) *
-                (valueRange.endInclusive - valueRange.start)
-            updateInputVelocity(slotsPerSecond)
-        }
+    fun handleDrag(position: Offset) {
+        if (abs(position.x - downX) > 0.043f * dimensions.baseHeight) isDragging = true
+        if (isDragging) onDrag(position)
     }
 
-    internal fun handleDragEnd() {
+    fun handleDragEnd() {
         isPressed = false
-        isDragging = false
         onDragStopped()
-        release()
-    }
-
-    internal fun handleDragCancel() {
-        isPressed = false
         isDragging = false
+        releaseSequence++
+    }
+
+    fun handleDragCancel() {
+        isPressed = false
         onDragCancelled()
-        release()
+        isDragging = false
     }
 
-    fun press() {
-        releaseJob?.cancel()
-        pressJob?.cancel()
-        pressJob = animationScope.launch {
-            launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
-            launch { clarityAnimation.animateTo(1f, tween(120, easing = FastOutSlowInEasing)) }
-            launch { scaleXAnimation.animateTo(pressedScale, scaleXAnimationSpec) }
-            launch { scaleYAnimation.animateTo(pressedScale, scaleYAnimationSpec) }
-        }
+    fun lift(slot: Float) {
+        motion.release(slot)
+        motion.lift()
+        runFrames()
     }
 
-    fun release() {
-        useTightDragSpring = false
-        decayInputVelocity()
-        releaseJob?.cancel()
-        releaseJob = animationScope.launch {
-            withFrameNanos { }
-            // Join the actual travel job, including cancellation return. Snapshot notifications
-            // are not a completion signal: a settled value could leave the old release waiting.
-            valueJob?.join()
-            pressJob?.cancel()
-            decayInputVelocity()
-            // Material absorption and capsule geometry co-converge over ~185ms while active lens
-            // refraction remains coupled to physical elevation (lensLift) in LiquidBottomTabs.
-            launch { clarityAnimation.animateTo(0f, tween(120, easing = FastOutSlowInEasing)) }
-            launch { pressProgressAnimation.animateTo(0f, releasePressAnimationSpec) }
-            launch { scaleXAnimation.animateTo(initialScale, releaseScaleXAnimationSpec) }
-            launch { scaleYAnimation.animateTo(initialScale, releaseScaleYAnimationSpec) }
-        }
+    fun drag(slot: Float, fingerSlot: Float) {
+        motion.drag(slot, fingerSlot)
+        runFrames()
     }
 
-    fun updateValue(value: Float, dragging: Boolean = isDragging) {
-        val targetValue = value.coerceIn(valueRange)
-        requestedValue = targetValue
-        useTightDragSpring = dragging
-        ensureValueLoop()
+    fun release(slot: Float) {
+        motion.release(slot)
+        runFrames()
     }
 
-    fun animateToValue(value: Float) {
-        val targetValue = value.coerceIn(valueRange)
-        requestedValue = targetValue
-        useTightDragSpring = false
-        press()
-        ensureValueLoop()
-        decayInputVelocity()
-        release()
+    fun animateToValue(slot: Float) {
+        motion.tap(slot)
+        runFrames()
     }
 
-    private fun ensureValueLoop() {
-        if (valueJob?.isActive == true) return
-        val velocityThreshold = (visibilityThreshold * 62.5f).coerceAtLeast(0.01f)
-        if (abs(currentValue - requestedValue) <= visibilityThreshold &&
-            abs(currentValueVelocity) <= velocityThreshold
-        ) {
-            currentValue = requestedValue
-            currentValueVelocity = 0f
-            return
-        }
-        valueJob = animationScope.launch {
-            var lastFrameNanos = Long.MIN_VALUE
-            while (true) {
-                val frameNanos = withFrameNanos { it }
-                val dtNanos = if (lastFrameNanos == Long.MIN_VALUE) {
-                    DefaultFrameStepNanos
-                } else {
-                    val delta = frameNanos - lastFrameNanos
-                    if (delta <= 0L) DefaultFrameStepNanos else delta.coerceAtMost(MaxFrameStepNanos)
-                }
-                lastFrameNanos = frameNanos
-                val target = requestedValue
-                val spec = if (useTightDragSpring) dragValueSpec else tapValueSpec
-                val nextValue = spec.getValueFromNanos(dtNanos, currentValue, target, currentValueVelocity)
-                val nextVelocity = spec.getVelocityFromNanos(dtNanos, currentValue, target, currentValueVelocity)
-                if (abs(nextValue - target) <= visibilityThreshold &&
-                    abs(nextVelocity) <= velocityThreshold
-                ) {
-                    currentValue = target
-                    currentValueVelocity = 0f
-                    break
-                }
-                currentValue = nextValue
-                currentValueVelocity = nextVelocity
-            }
-        }
+    fun dispose() {
+        disposed = true
+        loop?.cancel()
+        onDispose()
     }
 
-    private fun updateInputVelocity(slotsPerSecond: Float) {
-        requestedInputVelocity = slotsPerSecond.coerceIn(-40f, 40f)
-        inputVelocityDecaying = false
-        inputMoveSeq++
-        ensureVelocityLoop()
-    }
-
-    private fun decayInputVelocity() {
-        requestedInputVelocity = 0f
-        inputVelocityDecaying = true
-        ensureVelocityLoop()
-    }
-
-    private fun ensureVelocityLoop() {
-        if (velocityJob?.isActive == true) return
-        val velocityThreshold = (visibilityThreshold * 10f).coerceAtLeast(0.01f)
-        if ((inputVelocityDecaying || requestedInputVelocity == 0f) &&
-            abs(currentInputVelocity) <= velocityThreshold &&
-            abs(currentInputVelocityDerivative) <= InputVelocityDerivativeThreshold
-        ) {
-            currentInputVelocity = 0f
-            currentInputVelocityDerivative = 0f
-            return
-        }
-        velocityJob = animationScope.launch {
-            var lastFrameNanos = Long.MIN_VALUE
-            var observedMoveSeq = inputMoveSeq
-            var idleStartNanos = Long.MIN_VALUE
-            while (true) {
-                val frameNanos = withFrameNanos { it }
-                val dtNanos = if (lastFrameNanos == Long.MIN_VALUE) {
-                    DefaultFrameStepNanos
-                } else {
-                    val delta = frameNanos - lastFrameNanos
-                    if (delta <= 0L) DefaultFrameStepNanos else delta.coerceAtMost(MaxFrameStepNanos)
-                }
-                lastFrameNanos = frameNanos
-                if (!inputVelocityDecaying) {
-                    if (inputMoveSeq != observedMoveSeq) {
-                        observedMoveSeq = inputMoveSeq
-                        idleStartNanos = frameNanos
-                    } else if (idleStartNanos == Long.MIN_VALUE) {
-                        idleStartNanos = frameNanos
-                    } else if (frameNanos - idleStartNanos >= VelocityIdleTimeoutNanos) {
-                        inputVelocityDecaying = true
-                        requestedInputVelocity = 0f
+    private fun runFrames() {
+        if (disposed || loop?.isActive == true) return
+        loop = animationScope.launch {
+            val durationScale = coroutineContext[MotionDurationScale]
+            var previous: Long? = null
+            while (motion.needsFrame) {
+                val now = withFrameNanos { it }
+                val scale = durationScale?.scaleFactor ?: 1f
+                if (scale == 0f) {
+                    frame = motion.snapToTarget()
+                } else if (previous != null) {
+                    var remaining = ((now - previous) * 1e-9f).coerceAtMost(0.05f) / scale
+                    while (motion.needsFrame && remaining > 0.05f) {
+                        motion.step(0.05f)
+                        remaining -= 0.05f
                     }
+                    frame = if (motion.needsFrame) motion.step(remaining) else motion.frame
                 }
-                val target = requestedInputVelocity
-                val spec = if (inputVelocityDecaying) inputVelocityDecaySpec else inputVelocityTrackSpec
-                val nextVelocity = spec.getValueFromNanos(
-                    dtNanos,
-                    currentInputVelocity,
-                    target,
-                    currentInputVelocityDerivative,
-                )
-                val nextDerivative = spec.getVelocityFromNanos(
-                    dtNanos,
-                    currentInputVelocity,
-                    target,
-                    currentInputVelocityDerivative,
-                )
-                if ((inputVelocityDecaying || target == 0f) &&
-                    abs(nextVelocity) <= velocityThreshold &&
-                    abs(nextDerivative) <= InputVelocityDerivativeThreshold
-                ) {
-                    currentInputVelocity = 0f
-                    currentInputVelocityDerivative = 0f
-                    break
-                }
-                currentInputVelocity = nextVelocity
-                currentInputVelocityDerivative = nextDerivative
+                previous = now
             }
         }
     }

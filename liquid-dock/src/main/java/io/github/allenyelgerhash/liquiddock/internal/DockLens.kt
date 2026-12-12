@@ -35,9 +35,11 @@ import kotlin.math.ceil
  */
 internal fun BackdropEffectScope.dockBaseGlass(
     pressProgress: Float = 0f,
-    clarity: Float = 0f,
     pillCenter: Offset = Offset(-10000f, -10000f),
     pillHalfSize: Offset = Offset.Zero,
+    glassMix: Float = 0f,
+    bubbleCenterX: Float = 0f,
+    drawSelectionPill: Boolean = true,
 ) {
     if (size.isUnspecified || size.width <= 0f || size.height <= 0f) return
     val runtimeShaderSupported = isRuntimeShaderSupported()
@@ -57,68 +59,51 @@ internal fun BackdropEffectScope.dockBaseGlass(
         setFloatUniform("offset", -padding, -padding)
         setFloatUniform("density", density)
         setFloatUniform("pressProgress", pressProgress.coerceIn(0f, 1.5f))
-        setFloatUniform("clarity", clarity.coerceIn(0f, 1f))
+        setFloatUniform("glassMix", glassMix.coerceIn(0f, 1f))
+        setFloatUniform("bubbleCenterX", bubbleCenterX)
         setFloatUniform("pillCenter", pillCenter.x, pillCenter.y)
         setFloatUniform("pillHalfSize", pillHalfSize.x, pillHalfSize.y)
+        setFloatUniform("showRestPill", if (drawSelectionPill) 1f else 0f)
     }
 }
 
-/**
- * Scale-invariant 3D convex water-droplet optical transfer for the active lifted capsule's
- * page backdrop + dock base glass layer (API 33+):
- * - Globally C-infinity G2 continuous capsule SDF & 3D surface normal;
- * - 360-degree isotropic contact-zero diffeomorphic meniscus Snell shift (`S(0) == 0`, zero endcap
- *   adhesion, 0-jump boat-window convergence at P_L/P_R, unbroken 180-deg concentric endcap arc);
- * - Localized central ~1.18x dome magnification with single-tap fast path in the central reading zone;
- * - Four-corner bubble x Dock-contour intersection 7-band CIE Cauchy prism dispersion + refracted-rail
- *   prismatic spectral caustic (`sdG2Capsule <= 0` strictly enforced on all 7 taps, pure silver-white
- *   horizontal center crown);
- * - Uniform convex dome transparency (no synthetic center white lift), a fine inner highlight
- *   biased toward the upper/lower arc, and a crisp outer graphite rim around the overhang.
- */
+/** M3 concave refraction and material over the captured page and label-free base. */
 internal fun BackdropEffectScope.dockLens(
-    progress: Float,
-    baseCenter: Offset = Offset.Zero,
-    baseHalfSize: Offset = Offset.Zero,
+    glassMix: Float,
+    baseHeight: Float,
+    baseCenter: Offset,
+    baseHalfSize: Offset,
 ) {
-    if (!isRuntimeShaderSupported()) return
-    if (progress <= 0f) return
-    if (size.isUnspecified || size.width <= 0f || size.height <= 0f) return
-    val clampedProgress = progress.coerceIn(0f, 1.2f)
-    val hasExplicitBase = baseHalfSize.x > 1f && baseHalfSize.y > 1f
-    val resolvedBaseHalfX = if (hasExplicitBase) baseHalfSize.x else size.width * 2.5f
-    val resolvedBaseHalfY = if (hasExplicitBase) baseHalfSize.y else size.height * (0.5f / 1.1940f) * 1.045f
-    padding = ceil(maxOf(padding, size.height * 0.22f))
-    runtimeShaderEffect("DockDropletLens", DockRefractionShader, "content") {
+    if (!isRuntimeShaderSupported() || size.isUnspecified || size.width <= 0f || size.height <= 0f) return
+    padding = ceil(maxOf(padding, baseHeight * 0.22f))
+    runtimeShaderEffect("DockM3Refraction", DockRefractionShader, "content") {
         setFloatUniform("size", size.width, size.height)
-        setFloatUniform("offset", -padding, -padding)
-        setFloatUniform("progress", clampedProgress)
-        setFloatUniform("density", density)
+        setFloatUniform("origin", padding + size.width / 2f, padding + size.height / 2f)
+        setFloatUniform("glassMix", glassMix)
+        setFloatUniform("baseHeight", baseHeight)
         setFloatUniform("baseCenter", baseCenter.x, baseCenter.y)
-        setFloatUniform("baseHalfSize", resolvedBaseHalfX, resolvedBaseHalfY)
+        setFloatUniform("baseHalfSize", baseHalfSize.x, baseHalfSize.y)
     }
 }
 
-/**
- * Independent 360-degree convex water-droplet refraction & spectral dispersion for the transparent
- * tab labels & badge layer (`recordedLabels`, API 33+). Separating label refraction from [dockLens]
- * lets swept strokes and corner badges stretch outward along the curved droplet contour with vivid
- * chromatic dispersion while keeping the underlying dock rails and semicircular endcaps strictly
- * concentric and adhesion-free.
- */
+/** M3 convex fold and opposite chiral tangent for the transparent label capture. */
 internal fun BackdropEffectScope.dockLabelLens(
-    progress: Float,
+    glassMix: Float,
+    baseHeight: Float,
+    slotOrigin: Float,
+    slotStep: Float,
+    tabsCount: Int,
 ) {
-    if (!isRuntimeShaderSupported()) return
-    if (progress <= 0f) return
-    if (size.isUnspecified || size.width <= 0f || size.height <= 0f) return
-    val clampedProgress = progress.coerceIn(0f, 1.2f)
-    padding = ceil(maxOf(padding, size.height * 0.22f))
-    runtimeShaderEffect("DockLabelDropletLens", DockLabelRefractionShader, "content") {
+    if (!isRuntimeShaderSupported() || size.isUnspecified || size.width <= 0f || size.height <= 0f) return
+    padding = ceil(maxOf(padding, baseHeight * 0.25f))
+    runtimeShaderEffect("DockM3LabelRefraction", DockLabelRefractionShader, "content") {
         setFloatUniform("size", size.width, size.height)
-        setFloatUniform("offset", -padding, -padding)
-        setFloatUniform("progress", clampedProgress)
-        setFloatUniform("density", density)
+        setFloatUniform("origin", padding + size.width / 2f, padding + size.height / 2f)
+        setFloatUniform("glassMix", glassMix)
+        setFloatUniform("baseHeight", baseHeight)
+        setFloatUniform("slotOrigin", slotOrigin)
+        setFloatUniform("slotStep", slotStep)
+        setFloatUniform("lastSlot", (tabsCount - 1).toFloat())
     }
 }
 
@@ -199,16 +184,40 @@ float2 gradG2Capsule(float2 p, float2 halfSize) {
     return float2(gx / gn, gy / gn);
 }"""
 
+private const val DockSrgbTransfer = """
+float3 decodeSrgb(float3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), step(0.04045, c));
+}
+
+float3 encodeSrgb(float3 c) {
+    c = max(c, 0.0);
+    return mix(c * 12.92, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}"""
+
+// Shared luminance-adaptive dark selection tint (in encoded sRGB) so the static base pill and the
+// morphing foreground lens match across sRGB, wide-gamut, and linear working color spaces.
+private const val DockSelectionTint = """
+float3 applySelectionTint(float3 rgb, float weight) {
+    if (weight <= 0.001) return rgb;
+    float baseLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float pillAlpha = mix(0.450, 0.245, smoothstep(0.16, 0.55, baseLuma)) * weight;
+    return rgb * (1.0 - pillAlpha);
+}"""
+
 private val DockBaseGlassShader = """
 uniform shader content;
 uniform float2 size;
 uniform float2 offset;
 uniform float density;
 uniform float pressProgress;
-uniform float clarity;
+uniform float glassMix;
+uniform float bubbleCenterX;
 uniform float2 pillCenter;
 uniform float2 pillHalfSize;
+uniform float showRestPill;
 $DockG2CapsuleSDF
+$DockSrgbTransfer
+$DockSelectionTint
 
 half4 main(float2 coord) {
     half4 c = content.eval(coord);
@@ -221,7 +230,6 @@ half4 main(float2 coord) {
     float2 normal = gradG2Capsule(p, halfSize);
 
     // 1. Uniform affine frosted glass transmittance + ambient scatter across the whole bar.
-    //    Avoid local per-lens passage brightening so the lifted bubble stays uniformly transparent.
     float pPress = clamp(pressProgress, 0.0, 1.0);
     float tau = mix(0.646, 0.732, pPress);
     float scatter = mix(0.058, 0.092, pPress);
@@ -235,6 +243,17 @@ half4 main(float2 coord) {
     float ny2 = normal.y * normal.y;
     float sideTurn = 1.0 - absNy;
     float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    if (glassMix > 0.001) {
+        float wGlow = clamp((luma - 0.25) / 0.45, 0.0, 1.0);
+        float sigmaX = mix(0.536, 0.937, wGlow) * max(size.y, 1.0);
+        float chord = (p.x - bubbleCenterX) / sigmaX;
+        float chroma = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
+        float protection = 1.0 - 0.45 * clamp(chroma / (60.0 / 255.0), 0.0, 1.0);
+        // Press transmission already lifts the base. Leave the local halo a small
+        // additive budget because the lens also scatters light over this capture.
+        float halo = (mix(2.0, 5.0, wGlow) / 255.0) * exp(-0.5 * chord * chord);
+        rgb += min(float3(halo * glassMix * protection), max(1.0 - rgb, 0.0) * 0.65);
+    }
     float bright = smoothstep(0.24, 0.86, luma);
     float veryBright = smoothstep(0.56, 0.84, luma);
     float sideFacing = (1.0 - ny2) * smoothstep(0.10, 0.60, sideTurn);
@@ -267,351 +286,358 @@ half4 main(float2 coord) {
     rgb = mix(rgb, float3(1.0), bevelLight) + crestAdd;
 
     // 3. Per-pixel luminance-adaptive resting dark selection capsule (beneath white tab glyphs),
-    //    with smooth pixel-space ~1.6px curved AA matching the reference without shallow-arc stepping.
-    float darkKeep = 1.0 - clamp(clarity, 0.0, 1.0);
-    if (darkKeep > 0.001 && pillHalfSize.x > 1.0 && pillHalfSize.y > 1.0) {
+    //    drawn only when the foreground lens is unmounted so active transitions tint the moving
+    //    lens contour directly without a detached rest-sized oval underneath.
+    if (showRestPill > 0.5 && pillHalfSize.x > 1.0 && pillHalfSize.y > 1.0) {
         float pillSd = sdG2Capsule(p - pillCenter, pillHalfSize);
         float pillMask = 1.0 - smoothstep(-0.80, 0.80, pillSd);
         if (pillMask > 0.001) {
-            float baseLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-            float pillAlpha = mix(0.450, 0.245, smoothstep(0.16, 0.55, baseLuma)) * darkKeep * pillMask;
-            rgb *= (1.0 - pillAlpha);
+            float3 srgb = encodeSrgb(toLinearSrgb(clamp(rgb, 0.0, 1.0)));
+            rgb = fromLinearSrgb(decodeSrgb(applySelectionTint(srgb, pillMask)));
         }
     }
 
     return half4(half3(clamp(rgb, 0.0, 1.0)), c.a);
 }"""
 
-private const val DockClampToG2Capsule = """
-float2 clampToG2Capsule(float2 q, float2 halfSize, float padPx) {
-    float sdQ = sdG2Capsule(q, halfSize);
-    if (sdQ > 0.0) {
-        q -= gradG2Capsule(q, halfSize) * (sdQ + padPx);
-        float sdQ2 = sdG2Capsule(q, halfSize);
-        if (sdQ2 > 0.0) {
-            q -= gradG2Capsule(q, halfSize) * (sdQ2 + padPx * 0.5);
-        }
-    }
-    return q;
-}"""
-
-private val DockRefractionShader = """
+private val DockM3Coordinates = """
 uniform shader content;
 uniform float2 size;
-uniform float2 offset;
-uniform float progress;
-uniform float density;
+uniform float2 origin;
+uniform float glassMix;
+uniform float baseHeight;
+$DockG2CapsuleSDF
+
+float gaussian(float x) { return exp(-0.5 * x * x); }
+float safePow(float x, float exponent) { return pow(max(x, 0.0), exponent); }
+
+float contactTrench(float sdf, float nx, float h, float wL) {
+    float crown = 0.50 - 0.02 * wL;
+    float angular = crown + (1.0 - crown) * safePow(abs(nx), 1.45);
+    return gaussian(sdf / (0.0062 * h)) * angular;
+}
+
+$DockSrgbTransfer
+
+float4 sampleSrgb(float2 p) {
+    float4 c = float4(content.eval(p + origin));
+    return float4(encodeSrgb(toLinearSrgb(c.rgb / max(c.a, 0.00001))) * c.a, c.a);
+}
+
+half4 outputSrgb(float3 rgb, float a) {
+    return half4(half3(fromLinearSrgb(decodeSrgb(clamp(rgb / max(a, 0.00001), 0.0, 1.0))) * a), half(a));
+}
+"""
+
+// Nine normalized Gaussian spectral nodes with alternating radial/tangential pairing (18 taps)
+// to eliminate discrete fringe banding across thin strokes and badges at the curved arcs.
+private const val DockM3LabelSpectrum = """
+float4 spectrum9(float2 p, float2 dispersion, float2 n, float2 tangent, float psfR, float psfT) {
+    float2 oPos = n * psfR + tangent * psfT;
+    float2 oNeg = n * psfR - tangent * psfT;
+    float3 w0 = float3(0.1764, 0.0082, 0.0001);
+    float3 w1 = float3(0.2627, 0.0375, 0.0008);
+    float3 w2 = float3(0.2647, 0.1107, 0.0055);
+    float3 w3 = float3(0.1805, 0.2119, 0.0260);
+    float3 w4 = float3(0.0833, 0.2634, 0.0833);
+    float3 w5 = w3.bgr;
+    float3 w6 = w2.bgr;
+    float3 w7 = w1.bgr;
+    float3 w8 = w0.bgr;
+    float4 s0 = grazing(p - dispersion, oPos);
+    float4 s1 = grazing(p - 0.75 * dispersion, oNeg);
+    float4 s2 = grazing(p - 0.50 * dispersion, oPos);
+    float4 s3 = grazing(p - 0.25 * dispersion, oNeg);
+    float4 s4 = grazing(p, oPos);
+    float4 s5 = grazing(p + 0.25 * dispersion, oNeg);
+    float4 s6 = grazing(p + 0.50 * dispersion, oPos);
+    float4 s7 = grazing(p + 0.75 * dispersion, oNeg);
+    float4 s8 = grazing(p + dispersion, oPos);
+    float3 rgb = w0 * s0.rgb + w1 * s1.rgb + w2 * s2.rgb + w3 * s3.rgb + w4 * s4.rgb +
+        w5 * s5.rgb + w6 * s6.rgb + w7 * s7.rgb + w8 * s8.rgb;
+    float3 coverage = w0 * s0.a + w1 * s1.a + w2 * s2.a + w3 * s3.a + w4 * s4.a +
+        w5 * s5.a + w6 * s6.a + w7 * s7.a + w8 * s8.a;
+    return float4(rgb, max(coverage.r, max(coverage.g, coverage.b)));
+}
+"""
+
+private val DockRefractionShader = """
+$DockM3Coordinates
+$DockSelectionTint
 uniform float2 baseCenter;
 uniform float2 baseHalfSize;
-$DockG2CapsuleSDF
-$DockClampToG2Capsule
 
-float2 cornerRailWave(
-    float2 pTap,
-    float2 bCenter,
-    float2 bHalfSize,
-    float safeDensity,
-    float dHat,
-    float baseSdDp,
-    float s
-) {
-    float bSdK = sdG2Capsule(pTap - bCenter, bHalfSize) / safeDensity;
-    float uRidge = (bSdK + 0.44) / 1.12;
-    float ridgeK = exp(-uRidge * uRidge);
-    float uArch = (dHat - (0.045 - 0.020 * s)) / 0.028;
-    float outerArchK = exp(-uArch * uArch) * exp(-max(baseSdDp - 0.25, 0.0) / 2.6);
-    float uTrough = (bSdK - 1.25) / 1.50;
-    float troughK = exp(-uTrough * uTrough);
-    return float2(ridgeK + 0.40 * outerArchK, troughK);
+float4 grazing(float2 p, float2 psf) {
+    return (sampleSrgb(p - psf) + sampleSrgb(p + psf)) * 0.5;
+}
+// Integrate each normalized spectral node across a pair of grazing rays. The
+// second-order term follows the surface as wavelength varies across the pupil.
+float4 spectralPair(float2 p, float2 linear, float2 bend, float node, float2 aperture) {
+    return grazing(p + node * (linear + node * bend), aperture + (node / 6.0) * bend);
+}
+
+float4 spectrum7(float2 p, float2 linear, float2 bend, float2 radial, float2 tangential) {
+    float2 oPos = radial + tangential;
+    float2 oNeg = radial - tangential;
+    p += bend / 144.0;
+    float3 w0 = float3(0.2173, 0.0110, 0.0001);
+    float3 w1 = float3(0.3534, 0.0752, 0.0024);
+    float3 w2 = float3(0.2869, 0.2386, 0.0236);
+    float3 w3 = float3(0.1163, 0.3504, 0.1163);
+    float3 w4 = w2.bgr;
+    float3 w5 = w1.bgr;
+    float3 w6 = w0.bgr;
+    float4 s0 = spectralPair(p, linear, bend, -1.0, oPos);
+    float4 s1 = spectralPair(p, linear, bend, -0.6667, oNeg);
+    float4 s2 = spectralPair(p, linear, bend, -0.3333, oPos);
+    float4 s3 = spectralPair(p, linear, bend, 0.0, oNeg);
+    float4 s4 = spectralPair(p, linear, bend, 0.3333, oPos);
+    float4 s5 = spectralPair(p, linear, bend, 0.6667, oNeg);
+    float4 s6 = spectralPair(p, linear, bend, 1.0, oPos);
+    float3 rgb = w0 * s0.rgb + w1 * s1.rgb + w2 * s2.rgb + w3 * s3.rgb +
+        w4 * s4.rgb + w5 * s5.rgb + w6 * s6.rgb;
+    float3 coverage = w0 * s0.a + w1 * s1.a + w2 * s2.a + w3 * s3.a +
+        w4 * s4.a + w5 * s5.a + w6 * s6.a;
+    return float4(rgb, max(coverage.r, max(coverage.g, coverage.b)));
+}
+
+float dockLuma(float h) {
+    float x = clamp(-baseCenter.x, -baseHalfSize.x + 0.57 * h, baseHalfSize.x - 0.57 * h);
+    float2 c = baseCenter + float2(x, 0.0);
+    float3 local = sampleSrgb(c).rgb +
+        sampleSrgb(c + float2(-0.38, 0.12) * h).rgb +
+        sampleSrgb(c + float2( 0.38,-0.12) * h).rgb +
+        sampleSrgb(c + float2( 0.00, 0.25) * h).rgb +
+        sampleSrgb(c + float2( 0.00,-0.25) * h).rgb;
+    return dot(local * 0.2, float3(0.2126, 0.7152, 0.0722));
 }
 
 half4 main(float2 coord) {
-    float2 halfSize = size * 0.5;
-    float2 coordOrigin = halfSize - offset;
-    float2 p = coord - coordOrigin;
-    float safeDensity = max(density, 1.0);
-    float b = max(halfSize.y, 1.0);
-    float sd = sdG2Capsule(p, halfSize);
-    float depth = max(-sd, 0.0);
-    float depthDp = depth / safeDensity;
-    float dHat = clamp(depth / b, 0.0, 1.0);
+    float2 p = coord - origin;
+    float a = glassMix;
+    float h = max(baseHeight, 1.0);
+    float2 halfSize = 0.5 * size;
+    float sdf = sdG2Capsule(p, halfSize);
+    float2 n = gradG2Capsule(p, halfSize);
+    float2 tangent = float2(n.y, -n.x);
+    float d = max(0.0, -sdf);
+    float2 dv = n * max(min(halfSize.x, halfSize.y) + sdf, 0.0);
 
-    float lift = clamp(progress, 0.0, 1.15);
+    float uBgR = clamp(1.0 - d / (0.128 * h), 0.0, 1.0);
+    float2 src = p + dv * (0.1221 * a * (1.0 - uBgR * uBgR));
+    float uBgD = 1.0 - smoothstep(0.070 * h, 0.128 * h, d);
+    float strength = uBgD * clamp(4.0 * a, 0.0, 1.0);
+    float bevelCrown = smoothstep(0.45, 0.88, abs(n.y));
+    // Mirror the grazing incidence by hemisphere so the upper and lower crowns share
+    // one 180-degree rotationally symmetric dispersion path once lifted above the bar.
+    float hemi = n.y > 0.0 ? -1.0 : 1.0;
+    float liftedReturn = smoothstep(0.030 * h, 0.070 * h, halfSize.y - baseHalfSize.y) * bevelCrown;
+    float slope = abs(n.x);
+    float2 incident = hemi * normalize(float2(1.0, 0.07));
+    float incidence = dot(incident, n);
+    float primaryWeight = mix(0.96, 0.50, bevelCrown) * (1.0 - liftedReturn);
+    float2 baseDisp = (-0.001 * n - mix(0.0175, 0.042, bevelCrown) * tangent) * (h * a * uBgD);
+    float4 refracted = sampleSrgb(src);
+    if (strength * primaryWeight > 0.001) {
+        float4 spectral = spectrum7(src, baseDisp, float2(0.0),
+            n * (0.0058 * h * strength), tangent * (0.0074 * h * strength));
+        refracted = mix(refracted, spectral, primaryWeight * strength);
+    }
 
-    // Smooth 3D surface outward direction: G2 boundary gradient blended with normalized radial dome slope.
-    float2 g0 = gradG2Capsule(p, halfSize);
-    float2 radial = p / max(halfSize, float2(1.0));
-    float2 dir = g0 + 0.32 * radial;
-    float2 grad = dir / max(length(dir), 0.0001);
-    float sideFactor = grad.x * grad.x;
+    float3 refr = refracted.rgb / max(refracted.a, 0.00001);
+    float refrAlpha = refracted.a;
 
-    // 1. Strict contact-zero 360-degree diffeomorphic meniscus Snell shift (S(0) == 0.0, slope < 1.0):
-    //    0-jump boat-window convergence at P_L/P_R and unbroken 180-degree concentric semicircular endcap.
-    float uM = max(1.0 - dHat / 0.80, 0.0);
-    float meniscus = (0.84 * dHat) * (uM * uM) * (1.0 - 0.06 * sideFactor) * b * lift;
+    // A shallow radial bevel fold disperses compressed crowns (outer cyan, inner amber).
+    // As the capsule lifts clear of the bar, both crowns transition smoothly into the
+    // same curvature-bounded returning ray family and rejoin the meniscus across each crossing.
+    float uRim = 1.0 - smoothstep(0.012 * h, 0.048 * h, d);
+    float rimCoverage = a * smoothstep(0.0, 0.006 * h, d);
+    float crownGate = rimCoverage * bevelCrown * max(uRim, liftedReturn * uBgD);
+    if (crownGate > 0.0) {
+        float rimFold = 0.011 * h * a * uRim;
+        float2 rimSrc = p - rimFold * n;
+        float radial = 0.032 * (1.0 - smoothstep(0.14, 0.40, slope)) * uRim;
+        float2 rimDisp = (-radial * n - 0.030 * uRim * tangent) * (h * a);
+        float2 radialAperture = rimDisp / 12.0;
+        float2 angularAperture = tangent * (0.004 * h * uRim);
+        float rimBlend = 0.90 * rimCoverage * uRim * bevelCrown;
+        float2 bend = float2(0.0);
+        if (liftedReturn > 0.0) {
+            float2 surface = p + d * n;
+            float clearance = min(sdG2Capsule(surface - baseCenter, baseHalfSize), 0.085 * h);
+            float knee = 0.006 * h;
+            float gap = 0.5 * (clearance + sqrt(clearance * clearance + knee * knee));
 
-    // 2. Localized central 3D magnifying dome (~1.18x in center, 0 in outer meniscus so endcaps stay outward).
-    float domeW = smoothstep(0.20, 0.68, dHat);
-    float2 central = (-0.155 * domeW * lift) * p;
-    float2 pRefracted = p + central + grad * meniscus;
-    float2 refractedCoord = pRefracted + coordOrigin;
+            // Estimate the curvature across the pupil from the actual G2 contour.
+            float span = 0.16 * h;
+            float2 stepT = span * tangent;
+            float sag = max(0.0, 0.5 * (sdG2Capsule(p + stepT, halfSize)
+                + sdG2Capsule(p - stepT, halfSize)) - sdf);
+            float curvature = 2.0 * sag / (span * span);
+            // A tangential excursion s needs curvature*s²/2 of glass. Limit the
+            // two edges of the oblique pupil by the available depth at this pixel.
+            float offsetRatio = -0.80 * dot(incident, tangent);
+            float2 ends = float2(offsetRatio - 1.0, offsetRatio + 1.0);
+            ends *= inversesqrt(1.0 + sag * ends * ends / max(d, 0.0001 * h));
+            float fraction = 0.5 * (ends.y - ends.x);
+            float offset = 0.5 * (ends.y + ends.x) * span;
 
-    // 3. Single-tap fast path in central reading zone; 7-band CIE Cauchy prism + 4-corner Dock-rail
-    //    intersection dispersion in meniscus (strictly edge0 < edge1 for hardware GPU smoothstep).
-    float rimBand = (1.0 - smoothstep(0.0, 0.42, dHat)) * smoothstep(0.05, 0.35, lift);
-    float baseSdDp = 100.0;
-    float cornerPrism = 0.0;
-    float edgeTaper = 0.0;
-    float3 ridgeRgb = float3(0.0);
-    float3 troughRgb = float3(0.0);
-    float3 rgb;
-    half a;
-    if (rimBand <= 0.001) {
-        half4 centerSample = content.eval(refractedCoord);
-        rgb = float3(centerSample.rgb);
-        a = centerSample.a;
-    } else {
-        float liftActive = smoothstep(0.10, 0.55, lift);
-        float2 tangent = float2(-grad.y, grad.x);
-
-        // Evaluate proximity and oblique prism angle against the Dock base contour in lens-local p space.
-        float2 baseRel = pRefracted - baseCenter;
-        baseSdDp = sdG2Capsule(baseRel, baseHalfSize) / safeDensity;
-        float2 baseGrad = gradG2Capsule(baseRel, baseHalfSize);
-
-        // 4-corner oblique geometry: strictly 0 at top/bottom center (grad.x == 0 -> neutral crown)
-        // and at left/right equators (grad.y == 0), peaking where the 4 rounded shoulders cross the Dock rails.
-        float prismCross = grad.x * baseGrad.y - grad.y * baseGrad.x;
-        float cornerOblique = 4.0 * sideFactor * (grad.y * grad.y);
-        float obliqueGate = smoothstep(0.10, 0.52, cornerOblique);
-        float crossBoost = smoothstep(0.08, 0.56, abs(prismCross));
-        float cornerGeom = obliqueGate * (0.14 + 0.86 * crossBoost);
-
-        float uRailBand = (baseSdDp + 0.40) / 2.25;
-        float railBand = exp(-uRailBand * uRailBand);
-        float outerProwBand = exp(-max(baseSdDp - 0.25, 0.0) / 2.6) * smoothstep(-3.2, -0.4, baseSdDp + 1.6);
-        cornerPrism = cornerGeom * max(0.12 + 0.88 * railBand, 0.32 * outerProwBand) * rimBand * liftActive;
-
-        edgeTaper = smoothstep(0.0, 0.028, dHat);
-        float cornerAmpPx = 0.052 * b * lift * edgeTaper * cornerPrism;
-
-        // Outward normal of the bent corner rail pointing into the boat-window crescent at TL, TR, BL, BR.
-        float2 boatDir = float2(baseGrad.x - 0.55 * grad.x, baseGrad.y + 0.35 * grad.y);
-        float2 boatNormal = boatDir / max(length(boatDir), 0.0001);
-
-        // Subtle contact-zero lateral meniscus dispersion on the base/background layer, zero at dHat == 0.
-        float eqFactor = sideFactor * (1.0 - grad.y * grad.y);
-        float eqDispPx = 0.24 * eqFactor * meniscus * rimBand;
-        float2 dispVec = boatNormal * cornerAmpPx + (tangent * 0.85 + grad * 0.30) * eqDispPx;
-
-        // Strictly project every spectral tap inside sdG2Capsule <= 0 (zero neighbor-tab glyph ghosting).
-        float padPx = 0.06 * safeDensity;
-        float2 p0 = clampToG2Capsule(pRefracted - dispVec, halfSize, padPx);
-        float2 p1 = clampToG2Capsule(pRefracted - dispVec * 0.667, halfSize, padPx);
-        float2 p2 = clampToG2Capsule(pRefracted - dispVec * 0.333, halfSize, padPx);
-        float2 p3 = clampToG2Capsule(pRefracted, halfSize, padPx);
-        float2 p4 = clampToG2Capsule(pRefracted + dispVec * 0.333, halfSize, padPx);
-        float2 p5 = clampToG2Capsule(pRefracted + dispVec * 0.667, halfSize, padPx);
-        float2 p6 = clampToG2Capsule(pRefracted + dispVec, halfSize, padPx);
-
-        half4 t0 = content.eval(p0 + coordOrigin);
-        half4 t1 = content.eval(p1 + coordOrigin);
-        half4 t2 = content.eval(p2 + coordOrigin);
-        half4 t3 = content.eval(p3 + coordOrigin);
-        half4 t4 = content.eval(p4 + coordOrigin);
-        half4 t5 = content.eval(p5 + coordOrigin);
-        half4 t6 = content.eval(p6 + coordOrigin);
-
-        // 7-band CIE-aligned spectral weights blended with an achromatic symmetric 7-tap kernel
-        // (each sums to 1.00 -> preserves flat background hue/saturation while matching glass Abbe dispersion
-        // against the brighter additive base-bar Fresnel crest).
-        float3 spectralRgb = float3(
-            float(t0.r) * 0.06 + float(t1.r) * 0.02 + float(t2.r) * 0.02 + float(t3.r) * 0.09 +
-                float(t4.r) * 0.21 + float(t5.r) * 0.30 + float(t6.r) * 0.30,
-            float(t1.g) * 0.09 + float(t2.g) * 0.22 + float(t3.g) * 0.34 + float(t4.g) * 0.24 +
-                float(t5.g) * 0.11,
-            float(t0.b) * 0.28 + float(t1.b) * 0.32 + float(t2.b) * 0.24 + float(t3.b) * 0.12 +
-                float(t4.b) * 0.04
-        );
-        float3 monoRgb =
-            (float3(t0.rgb) + float3(t6.rgb)) * 0.10 +
-            (float3(t1.rgb) + float3(t5.rgb)) * 0.13 +
-            (float3(t2.rgb) + float3(t4.rgb)) * 0.17 +
-            float3(t3.rgb) * 0.20;
-        rgb = mix(monoRgb, spectralRgb, 0.50);
-        a = (t1.a + t3.a + t5.a) / 3.0;
-
-        if (cornerPrism > 0.001) {
-            float2 w0 = cornerRailWave(p0, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, -1.0);
-            float2 w1 = cornerRailWave(p1, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, -0.667);
-            float2 w2 = cornerRailWave(p2, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, -0.333);
-            float2 w3 = cornerRailWave(p3, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, 0.0);
-            float2 w4 = cornerRailWave(p4, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, 0.333);
-            float2 w5 = cornerRailWave(p5, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, 0.667);
-            float2 w6 = cornerRailWave(p6, baseCenter, baseHalfSize, safeDensity, dHat, baseSdDp, 1.0);
-
-            ridgeRgb = float3(
-                w0.x * 0.06 + w1.x * 0.02 + w2.x * 0.02 + w3.x * 0.09 + w4.x * 0.21 + w5.x * 0.30 + w6.x * 0.30,
-                w1.x * 0.09 + w2.x * 0.22 + w3.x * 0.34 + w4.x * 0.24 + w5.x * 0.11,
-                w0.x * 0.28 + w1.x * 0.32 + w2.x * 0.24 + w3.x * 0.12 + w4.x * 0.04
-            );
-            troughRgb = float3(
-                w0.y * 0.06 + w1.y * 0.02 + w2.y * 0.02 + w3.y * 0.09 + w4.y * 0.21 + w5.y * 0.30 + w6.y * 0.30,
-                w1.y * 0.09 + w2.y * 0.22 + w3.y * 0.34 + w4.y * 0.24 + w5.y * 0.11,
-                w0.y * 0.28 + w1.y * 0.32 + w2.y * 0.24 + w3.y * 0.12 + w4.y * 0.04
-            );
+            // At arc distance s the surface turns inward by curvature*s²/2.
+            // Its reflected direction also turns: differentiate reflect(incident, n)
+            // along the same arc, with dn/ds = curvature*tangent.
+            float path = 0.73 * d;
+            float2 reflected = reflect(incident, n);
+            float2 turn = -2.0 * curvature * (dot(incident, tangent) * n + incidence * tangent);
+            float2 sweep = tangent + path * turn;
+            float2 chief = surface + float2(0.0, hemi * gap) + path * reflected
+                + offset * (sweep - 0.5 * curvature * offset * n);
+            float2 linear = -span * fraction * (sweep - curvature * offset * n);
+            // Rejoin the meniscus continuously across both strong and weak rail crossings so
+            // neither intersection drops to neutral white, while weighting intensity by whether
+            // the reflected grazing ray turns inward toward the bar.
+            float projectedSpan = max(abs(tangent.y) * span * fraction, knee);
+            float rejoin = 1.0 - smoothstep(-projectedSpan, projectedSpan, clearance);
+            float inwardShare = smoothstep(-0.65, 0.65, hemi * reflected.y);
+            rimSrc = mix(rimSrc, mix(mix(p, chief, a), src, rejoin), liftedReturn);
+            rimDisp = mix(rimDisp, mix(a * linear, baseDisp, rejoin), liftedReturn);
+            bend = -a * liftedReturn * (1.0 - rejoin) * sag * fraction * fraction * n;
+            radialAperture = mix(radialAperture, rimDisp / 12.0, liftedReturn);
+            float angularWidth = 0.10;
+            float2 acrossLight = float2(-incident.y, incident.x);
+            float2 returnAperture = a * path * angularWidth * reflect(acrossLight, n);
+            float2 joinAperture = n * (0.0078 * h * a * uBgD);
+            angularAperture = mix(angularAperture, mix(returnAperture, joinAperture, rejoin), liftedReturn);
+            float pupil = gaussian((abs(incidence) - 0.31) / 0.125);
+            float returnWeight = rimCoverage * smoothstep(0.025, 0.17, slope) * uBgD
+                * gaussian(d / (0.12 * h)) * pupil * fraction;
+            float sideReturn = mix(0.68, 0.98, inwardShare);
+            float sideJoin = mix(0.58, 0.96, inwardShare);
+            rimBlend = mix(rimBlend,
+                mix(sideReturn * returnWeight, sideJoin * rimCoverage * uBgD, rejoin),
+                liftedReturn);
+        }
+        if (rimBlend > 0.001) {
+            float4 rimSample = spectrum7(rimSrc, rimDisp, bend, radialAperture, angularAperture);
+            float3 rimBase = rimSample.rgb / max(rimSample.a, 0.00001);
+            float3 rimDelta = rimBase - refr;
+            // Beyond the shallow fold, carry only the chroma back to the primary rail.
+            // A second luminance image here would draw a spur across the dark overhang.
+            float lumaDelta = dot(rimDelta, float3(0.2126, 0.7152, 0.0722));
+            refr = clamp(refr + rimBlend * (rimDelta - (1.0 - uRim) * lumaDelta), 0.0, 1.0);
+            refrAlpha = mix(refrAlpha, rimSample.a, rimBlend * uRim);
         }
     }
 
-    // 4. Refracted corner caustics, outer graphite contour and slim directional inner lip.
-    float rimActive = smoothstep(0.26, 0.92, lift);
-    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-    float bright = smoothstep(0.22, 0.85, luma);
+    float wL = smoothstep(0.35, 0.70, dockLuma(h));
+    float dockSd = sdG2Capsule(p - baseCenter, baseHalfSize);
+    float inside = clamp((0.0151 * h - (dockSd + 0.0559 * h)) / (0.0301 * h), 0.0, 1.0);
+    float uBev = clamp(1.0 - d / (0.1720 * h), 0.0, 1.0);
+    float low = min(refr.r, min(refr.g, refr.b));
+    float darkMask = 1.0 - smoothstep(64.0 / 255.0, 115.0 / 255.0, low);
+    float chroma = max(refr.r, max(refr.g, refr.b)) - low;
+    float protection = 1.0 - 0.70 * clamp(chroma / 0.30, 0.0, 1.0);
+    // The source already contains the pressed base and its proximity halo.
+    float darkLift = (2.0 / 255.0) * (1.0 - wL) * darkMask;
+    float forwardScatter = 0.06 * wL * (1.0 - 0.55 * uBev);
+    float3 body = refr + (darkLift + (1.0 - refr) * forwardScatter) * a * protection * inside;
+    body = mix(body, float3(68.0 / 255.0), 0.056 * a * (1.0 - inside));
+    body *= 1.0 - 0.095 * a * safePow(uBev, 1.25) * (0.25 + 0.75 * safePow(abs(n.x), 1.15));
+    // Morph the full active capsule volume directly between the resting dark selection tint
+    // and clear liquid glass across the entire [0, 1] glassMix range while letting the outer
+    // specular ridge sit cleanly over the darkening interior.
+    body = applySelectionTint(body, 1.0 - clamp(a, 0.0, 1.0));
 
-    if (cornerPrism > 0.001) {
-        float ridgeMean = (ridgeRgb.r + ridgeRgb.g + ridgeRgb.b) / 3.0;
-        float3 ridgeChroma = ridgeRgb - float3(ridgeMean);
-        float troughMean = (troughRgb.r + troughRgb.g + troughRgb.b) / 3.0;
-        float3 troughChroma = troughRgb - float3(troughMean);
-        float3 causticGlow = float3(0.018 * (1.0 - 0.78 * bright)) * ridgeRgb;
-        float3 causticSplit = float3(0.020 + 0.036 * bright) * ridgeChroma - float3(0.026 * bright) * troughChroma;
-        rgb = clamp(rgb + (cornerPrism * edgeTaper) * (causticGlow + causticSplit), 0.0, 1.0);
+    // The neutral specular ridge follows the crown behind the contact trench.
+    float dRim = d - 0.0138 * h;
+    float rimMask = smoothstep(0.0045 * h, 0.0108 * h, d);
+    float core = gaussian(dRim / (0.0072 * h)) * rimMask;
+    float skirt = 0.14 * gaussian(max(dRim, 0.0) / (0.013 * h)) * rimMask;
+    float fRim = core + skirt;
+    float up = -n.y;
+    float crownMask = smoothstep(0.35, 0.72, abs(up));
+    if (fRim * crownMask > 0.001) {
+        float studio = safePow(abs(up), 3.1) * crownMask;
+        float vertBias = mix(0.88, 1.12, 0.5 + 0.5 * up);
+        float gain = ((92.0 - 34.0 * wL) / 255.0) * a;
+        float4 environment = sampleSrgb(p + 0.0430 * h * n);
+        float3 env = clamp(environment.rgb * 1.15 / max(environment.a, 0.00001), 0.0, 1.0);
+        float envMix = 0.18 * a * core * crownMask * (0.35 + 0.65 * safePow(abs(up), 1.5));
+        body = mix(body, env, envMix);
+        float3 rawRim = float3(fRim * gain * studio * vertBias);
+        float3 headroom = max(float3(1.0) - body, float3(0.0));
+        float3 knee = headroom * 0.65;
+        float3 excess = max(rawRim - knee, float3(0.0));
+        float3 rem = max(headroom - knee, float3(0.0001));
+        body = clamp(body + min(rawRim, knee) + rem * (1.0 - exp(-excess / rem)), 0.0, 1.0);
     }
 
-    // Calibrated for integer padding (outermost pixel at depth = 0.5px = 0.143dp @ 3.5x).
-    float grazeDark = 0.54 + 0.19 * sideFactor;
-    float grazeLight = 0.27 + 0.17 * sideFactor;
-    float grazeStr = mix(grazeDark, grazeLight, bright);
-    float cornerRelief = 1.0 - 0.38 * cornerPrism * smoothstep(0.35, 1.00, depthDp);
-    float grazing = grazeStr * exp(-depthDp / 0.38) * rimActive * cornerRelief;
-    rgb *= (1.0 - grazing);
-
-    // Narrow optical lip (FWHM ~1.3% H_base, zero at depth=0.5px so outer contour stays crisp).
-    float absNy = abs(grad.y);
-    float ny2 = absNy * absNy;
-    float upper = step(p.y, 0.0);
-    float uLipFall = max(depthDp - 0.60, 0.0) / 0.88;
-    float lipBand = smoothstep(0.18, 0.60, depthDp) * exp(-uLipFall - 0.35 * uLipFall * uLipFall);
-    float lipDir = (0.14 + 0.86 * ny2) * mix(0.89, 1.03, upper) * (1.0 + 0.08 * grad.x * grad.y);
-    float lipAmp = mix(0.280, 0.098, smoothstep(0.32, 0.88, luma)) * (1.0 - 0.62 * cornerPrism);
-    float3 lipDelta = float3(lipAmp * lipBand * lipDir * rimActive);
-    if (rimBand > 0.001) {
-        // Ultra-subtle outer-warm / inner-cool sheen along the flat top/bottom crown (zero at equators).
-        float crownW = (ny2 * ny2) * (1.0 - smoothstep(0.05, 0.35, cornerPrism)) * (1.0 - 0.55 * bright) * rimActive;
-        float warmLip = crownW * lipBand * 0.011;
-        float uCool = (baseSdDp + 0.20) / 1.35;
-        float coolRail = crownW * exp(-uCool * uCool) * 0.004;
-        lipDelta += float3(warmLip - coolRail, 0.18 * warmLip, -0.60 * warmLip + coolRail);
-    }
-    rgb = clamp(rgb + lipDelta, 0.0, 1.0);
-
-    return half4(half3(rgb), a);
-}"""
+    // Every optical displacement and shading term above scales directly with `a` and reduces to
+    // sampleSrgb(p) tinted at full weight as `a -> 0`, avoiding quadratic (a^2) fade collapse.
+    float4 surface = float4(body * refrAlpha, refrAlpha);
+    surface.rgb *= 1.0 - (0.42 - 0.14 * wL) * a * contactTrench(sdf, n.x, h, wL);
+    return outputSrgb(surface.rgb, surface.a);
+}
+"""
 
 private val DockLabelRefractionShader = """
-uniform shader content;
-uniform float2 size;
-uniform float2 offset;
-uniform float progress;
-uniform float density;
-$DockG2CapsuleSDF
-$DockClampToG2Capsule
+$DockM3Coordinates
+uniform float slotOrigin;
+uniform float slotStep;
+uniform float lastSlot;
+
+float4 sampleSlot(float2 p, float slot) {
+    float2 anchor = float2(slotOrigin + slot * slotStep, 0.0);
+    float2 local = (p - anchor) / (1.0 + 0.1562 * glassMix);
+    float halfWidth = abs(slotStep) * 0.5;
+    float mask = 1.0 - smoothstep(halfWidth - 0.55, halfWidth + 0.55, abs(local.x));
+    return mask > 0.0 ? sampleSrgb(anchor + local) * mask : float4(0.0);
+}
+
+float4 sampleLabels(float2 p) {
+    if (glassMix <= 0.001) return sampleSrgb(p);
+    float slot = (p.x - slotOrigin) / slotStep;
+    float left = floor(slot);
+    float k0 = clamp(left, 0.0, lastSlot);
+    float k1 = clamp(left + 1.0, 0.0, lastSlot);
+    float4 first = sampleSlot(p, k0);
+    // Keep the outside half of the first/last slot open for badge and label overflow.
+    if (k0 == k1 && abs(slot - k0) > 0.5) {
+        float2 anchor = float2(slotOrigin + k0 * slotStep, 0.0);
+        return sampleSrgb(anchor + (p - anchor) / (1.0 + 0.1562 * glassMix));
+    }
+    return k0 == k1 ? first : max(first, sampleSlot(p, k1));
+}
+
+float4 grazing(float2 p, float2 psf) {
+    return (sampleLabels(p - psf) + sampleLabels(p + psf)) * 0.5;
+}
+$DockM3LabelSpectrum
 
 half4 main(float2 coord) {
+    float2 p = coord - origin;
+    float a = glassMix;
+    float h = max(baseHeight, 1.0);
     float2 halfSize = size * 0.5;
-    float2 coordOrigin = halfSize - offset;
-    float2 p = coord - coordOrigin;
-    float safeDensity = max(density, 1.0);
-    float b = max(halfSize.y, 1.0);
-    float sd = sdG2Capsule(p, halfSize);
-    float depth = max(-sd, 0.0);
-    float depthDp = depth / safeDensity;
-    float dHat = clamp(depth / b, 0.0, 1.0);
-    float lift = clamp(progress, 0.0, 1.15);
-
-    float2 g0 = gradG2Capsule(p, halfSize);
-    float2 radial = p / max(halfSize, float2(1.0));
-    float2 dir = g0 + 0.32 * radial;
-    float2 grad = dir / max(length(dir), 0.0001);
-    float sideFactor = grad.x * grad.x;
-
-    // Full 360-degree convex water-droplet refraction for transparent tab labels & badges:
-    // central dome magnifies (~1.18x) cleanly with single-tap fast path; outer 360-degree rim
-    // pulls swept glyphs and corner badges smoothly outward toward the curved droplet contour,
-    // while 11-tap continuous spectral dispersion stays localized near the steepest outer arc.
-    float edgeBand = 1.0 - smoothstep(0.0, 0.42, dHat);
-    float dispBase = 1.0 - smoothstep(0.0, 0.32, dHat);
-    float dispBand = dispBase * (0.60 + 0.40 * dispBase) * smoothstep(0.05, 0.35, lift);
-    float rimPull = 0.22 * b * edgeBand * lift;
-    float domeW = smoothstep(0.20, 0.68, dHat);
-    float2 central = (-0.155 * domeW * lift) * p;
-    float2 pRefracted = p + central - grad * rimPull;
-
-    if (dispBand <= 0.001) {
-        return content.eval(pRefracted + coordOrigin);
+    float sdf = sdG2Capsule(p, halfSize);
+    float2 n = gradG2Capsule(p, halfSize);
+    float2 tangent = float2(n.y, -n.x);
+    float d = max(0.0, -sdf);
+    float u = clamp(1.0 - d / (0.2257 * h), 0.0, 1.0);
+    float fold = 0.1694 * h * a * safePow(u, 2.19);
+    float2 src = p - fold * float2(n.x, 0.84 * n.y);
+    float uSpec = safePow(u, 1.15);
+    float strength = uSpec * clamp(4.0 * a, 0.0, 1.0);
+    float4 label = sampleLabels(src);
+    if (strength > 0.01) {
+        float2 dispersion = (-0.0032 * n + 0.0260 * tangent) * (h * a * uSpec);
+        float4 spectral = spectrum9(src, dispersion, n, tangent, 0.0082 * h * strength, 0.0088 * h * strength);
+        label = mix(label, spectral, min(strength * 2.5, 1.0));
     }
+    // This capture contains only ink. Use the midpoint of the base pass's trench gain.
+    return outputSrgb(label.rgb * (1.0 - 0.35 * a * contactTrench(sdf, n.x, h, 0.5)), label.a);
+}
+"""
 
-    float liftActive = smoothstep(0.10, 0.55, lift);
-    float2 tangent = float2(-grad.y, grad.x);
-    float dispPx = 0.058 * b * dispBand * liftActive;
-    float2 dispVec = (tangent * 0.92 + grad * 0.25) * dispPx;
-
-    // 11-tap symmetric CIE-aligned spectral weights in premultiplied alpha space (each channel
-    // sums to 1.000; step <= 1.56px @ 3.5x eliminates discrete stairstep rainbow ghosting),
-    // blended 88/12 with the symmetric achromatic kernel to match reference chroma peak/area
-    // without shifting flat badge or glyph hues. All taps clamp strictly inside sdG2Capsule <= 0.
-    float padPx = 0.06 * safeDensity;
-    float3 rgb = float3(0.0);
-    float3 monoRgb = float3(0.0);
-    float monoA = 0.0;
-    half4 t;
-    float3 w;
-    float wm;
-
-    t = content.eval(clampToG2Capsule(pRefracted - dispVec, halfSize, padPx) + coordOrigin);
-    w = float3(0.000, 0.005, 0.160); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted - dispVec * 0.8, halfSize, padPx) + coordOrigin);
-    w = float3(0.000, 0.025, 0.195); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted - dispVec * 0.6, halfSize, padPx) + coordOrigin);
-    w = float3(0.005, 0.065, 0.205); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted - dispVec * 0.4, halfSize, padPx) + coordOrigin);
-    w = float3(0.015, 0.125, 0.180); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted - dispVec * 0.2, halfSize, padPx) + coordOrigin);
-    w = float3(0.035, 0.175, 0.130); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted, halfSize, padPx) + coordOrigin);
-    w = float3(0.075, 0.210, 0.075); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted + dispVec * 0.2, halfSize, padPx) + coordOrigin);
-    w = float3(0.130, 0.175, 0.035); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted + dispVec * 0.4, halfSize, padPx) + coordOrigin);
-    w = float3(0.180, 0.125, 0.015); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted + dispVec * 0.6, halfSize, padPx) + coordOrigin);
-    w = float3(0.205, 0.065, 0.005); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted + dispVec * 0.8, halfSize, padPx) + coordOrigin);
-    w = float3(0.195, 0.025, 0.000); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-    t = content.eval(clampToG2Capsule(pRefracted + dispVec, halfSize, padPx) + coordOrigin);
-    w = float3(0.160, 0.005, 0.000); wm = (w.r + w.g + w.b) / 3.0; rgb += float3(t.rgb) * w; monoRgb += float3(t.rgb) * wm; monoA += float(t.a) * wm;
-
-    rgb = mix(monoRgb, rgb, 0.88);
-    float outA = clamp(max(monoA, max(rgb.r, max(rgb.g, rgb.b))), 0.0, 1.0);
-    if (outA <= 0.001) {
-        return half4(0.0);
-    }
-
-    // Apply the same luminance-adaptive outer graphite contour attenuation as DockRefractionShader
-    // so refracted white strokes and colored/red badges sit strictly inside the bubble's dark rim.
-    float rimActive = smoothstep(0.26, 0.92, lift);
-    float labelLuma = dot(rgb / outA, float3(0.2126, 0.7152, 0.0722));
-    float labelBright = smoothstep(0.22, 0.85, labelLuma);
-    float grazeStr = mix(0.54 + 0.19 * sideFactor, 0.27 + 0.17 * sideFactor, labelBright);
-    float grazing = grazeStr * exp(-depthDp / 0.38) * rimActive;
-    rgb *= (1.0 - grazing);
-
-    return half4(half3(clamp(rgb, 0.0, outA)), half(outA));
-}"""
-
-/**
- * The runtime shader owns the rim on API 33+. Older devices use the library highlight.
- */
 internal fun dockRimHighlight(): Highlight? = if (isRuntimeShaderSupported()) {
     null
 } else {

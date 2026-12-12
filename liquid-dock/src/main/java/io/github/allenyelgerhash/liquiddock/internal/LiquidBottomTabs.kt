@@ -18,28 +18,24 @@ package io.github.allenyelgerhash.liquiddock.internal
 
 import android.graphics.BlurMaskFilter
 import android.os.Build
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +52,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -86,7 +83,6 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.min
-import kotlin.math.tanh
 
 // Non-accessibility test probes; they expose the single animation, never store another copy.
 internal val DockSettledPage = SemanticsPropertyKey<Int>("DockSettledPage")
@@ -211,104 +207,62 @@ internal class DockFloatingShadowCache {
     }
 }
 
-/**
- * Two-layer physical elevation shadow cache for the foreground lifted 3D droplet lens in [LiquidBottomTabs].
- * Drawn strictly between Layer 1 (`recordedBase`) and Layer 2 (`recordedLabels`) and masked by the exact G2
- * [Capsule] `ClipOp.Difference` outline so 0% shadow enters `recordedBase`, the fading lens interior, or
- * adjacent tab glyphs. Top and slight horizontal insets keep the upper arc clean while preserving a soft
- * downward floating cast shadow across the lower arc and page beneath the droplet.
- */
-internal class DockLensShadowCache {
-    private val elevationHalo = BlurShadowLayer(0f)
-    private val castContact = BlurShadowLayer(0f)
-    private val lensShape = Capsule()
-    private var pathCx: Float = 0f
-    private var pathCy: Float = 0f
-    private var pathW: Float = -1f
-    private var pathH: Float = -1f
-    private var pathDensity: Float = -1f
-    private var pathLayoutDirection: LayoutDirection? = null
-    private val lensBodyPath: Path = Path()
+private val DockLensShape = Capsule()
 
-    fun draw(
-        scope: DrawScope,
-        cx: Float,
-        bodyCy: Float,
-        w: Float,
-        h: Float,
-        baseHeightPx: Float,
-        liftFactor: Float,
-    ) {
-        if (w <= 0f || h <= 0f || baseHeightPx <= 0f || liftFactor <= 0.01f) return
-        val halfW = w * 0.5f
-        val halfH = h * 0.5f
+/** Caches the raised G2 [Capsule] outline path for zero-allocation shadow and label cutouts. */
+private class DockLensOutlineCache {
+    private var left: Float = Float.NaN
+    private var top: Float = Float.NaN
+    private var width: Float = -1f
+    private var height: Float = -1f
+    private var density: Float = -1f
+    private var layoutDirection: LayoutDirection? = null
+    private val path = Path()
+
+    fun pathFor(scope: DrawScope, w: Float, h: Float, offsetX: Float = 0f, offsetY: Float = 0f): Path {
         if (
-            abs(cx - pathCx) > 0.01f ||
-            abs(bodyCy - pathCy) > 0.01f ||
-            abs(w - pathW) > 0.01f ||
-            abs(h - pathH) > 0.01f ||
-            abs(scope.density - pathDensity) > 0.001f ||
-            scope.layoutDirection != pathLayoutDirection
+            abs(offsetX - left) > 0.01f ||
+            abs(offsetY - top) > 0.01f ||
+            abs(w - width) > 0.01f ||
+            abs(h - height) > 0.01f ||
+            scope.density != density ||
+            scope.layoutDirection != layoutDirection
         ) {
-            pathCx = cx
-            pathCy = bodyCy
-            pathW = w
-            pathH = h
-            pathDensity = scope.density
-            pathLayoutDirection = scope.layoutDirection
-            lensBodyPath.reset()
-            lensBodyPath.addOutline(lensShape.createOutline(Size(w, h), scope.layoutDirection, scope))
-            val dx = cx - halfW
-            val dy = bodyCy - halfH
-            if (dx != 0f || dy != 0f) {
-                lensBodyPath.translate(Offset(dx, dy))
+            left = offsetX
+            top = offsetY
+            width = w
+            height = h
+            density = scope.density
+            layoutDirection = scope.layoutDirection
+            path.reset()
+            path.addOutline(DockLensShape.createOutline(Size(w, h), scope.layoutDirection, scope))
+            if (offsetX != 0f || offsetY != 0f) {
+                path.translate(Offset(offsetX, offsetY))
             }
         }
-        elevationHalo.prepare(
-            targetBlurPx = (baseHeightPx * 0.118f).coerceAtLeast(1f),
-            targetAlpha = 0.052f * liftFactor,
-        )
-        castContact.prepare(
-            targetBlurPx = (baseHeightPx * 0.048f).coerceAtLeast(1f),
-            targetAlpha = 0.015f * liftFactor,
-        )
+        return path
+    }
+}
 
-        scope.clipPath(lensBodyPath, ClipOp.Difference) {
-            val canvas = drawContext.canvas
-            val haloInsetX = baseHeightPx * 0.024f
-            val haloLeft = cx - halfW + haloInsetX
-            val haloRight = cx + halfW - haloInsetX
-            val haloTop = bodyCy - halfH + baseHeightPx * 0.240f
-            val haloBottom = bodyCy + halfH + baseHeightPx * 0.076f
-            if (haloRight > haloLeft && haloBottom > haloTop) {
-                val haloR = min(haloRight - haloLeft, haloBottom - haloTop) * 0.5f
-                canvas.drawRoundRect(
-                    left = haloLeft,
-                    top = haloTop,
-                    right = haloRight,
-                    bottom = haloBottom,
-                    radiusX = haloR,
-                    radiusY = haloR,
-                    paint = elevationHalo.paint,
-                )
-            }
+/** Soft downward shadow for the raised capsule, entirely outside its G2 continuous clip. */
+internal class DockLensShadowCache {
+    private val shadow = BlurShadowLayer(0f)
+    private val outlineCache = DockLensOutlineCache()
 
-            val contactInsetX = baseHeightPx * 0.016f
-            val contactLeft = cx - halfW + contactInsetX
-            val contactRight = cx + halfW - contactInsetX
-            val contactTop = bodyCy - halfH + baseHeightPx * 0.200f
-            val contactBottom = bodyCy + halfH + baseHeightPx * 0.032f
-            if (contactRight > contactLeft && contactBottom > contactTop) {
-                val contactR = min(contactRight - contactLeft, contactBottom - contactTop) * 0.5f
-                canvas.drawRoundRect(
-                    left = contactLeft,
-                    top = contactTop,
-                    right = contactRight,
-                    bottom = contactBottom,
-                    radiusX = contactR,
-                    radiusY = contactR,
-                    paint = castContact.paint,
-                )
+    fun draw(scope: DrawScope, w: Float, h: Float, baseHeight: Float, mix: Float) {
+        if (w <= 0f || h <= 0f) return
+        val castPath = outlineCache.pathFor(scope, w, h)
+        val offsetY = 0.0699f * baseHeight
+        shadow.prepare((0.0860f * baseHeight).coerceAtLeast(1f), 0.083f * mix)
+        scope.clipPath(castPath, ClipOp.Difference) {
+            // Match the lower cast while excluding the upper exterior arc from the shadow.
+            val blurRoom = baseHeight * 0.35f
+            clipRect(left = -blurRoom, top = h * 0.5f, right = w + blurRoom, bottom = h + blurRoom) {
+                val canvas = drawContext.canvas
+                canvas.save()
+                canvas.translate(0f, offsetY)
+                canvas.drawPath(castPath, shadow.paint)
+                canvas.restore()
             }
         }
     }
@@ -321,6 +275,7 @@ internal fun LiquidBottomTabs(
     onTabSelected: (index: Int) -> Unit,
     backdrop: Backdrop?,
     tabsCount: Int,
+    hasAction: Boolean,
     geometry: DockGeometry,
     modifier: Modifier = Modifier,
     surfaceColor: Color = dockContainerColor(),
@@ -329,72 +284,63 @@ internal fun LiquidBottomTabs(
     require(tabsCount > 0)
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
-    val tabWidth = with(density) { geometry.slotWidth(tabsCount).toPx() }
+    val dimensions = remember(density, geometry, tabsCount, hasAction) {
+        density.dockMotionDimensions(geometry, tabsCount, hasAction)
+    }
+    val tabWidth = dimensions.slotWidth
     val inset = with(density) { geometry.listInsetH.toPx() }
     val bodyWidth = with(density) { geometry.bodyWidth.toPx() }
-    val baseHeightPx = with(density) { geometry.height.toPx() }
-    val pillHeightPx = with(density) { geometry.pillHeight.toPx() }
-    val maxPanelShiftPx = with(density) { geometry.maxPanelShift.toPx() }
+    val baseHeightPx = dimensions.baseHeight
     val scope = rememberCoroutineScope()
     val latestIndex by rememberUpdatedState(selectedTabIndex())
     val latestSelected by rememberUpdatedState(onTabSelected)
-    val latestWidth by rememberUpdatedState(tabWidth)
-    val latestLtr by rememberUpdatedState(isLtr)
-    val latestInset by rememberUpdatedState(inset)
-    val latestBodyWidth by rememberUpdatedState(bodyWidth)
-    val latestMaxPanelShiftPx by rememberUpdatedState(maxPanelShiftPx)
-    var dragPullPx by remember { mutableFloatStateOf(0f) }
-    var panelOffsetJob by remember { mutableStateOf<Job?>(null) }
-    val panelOffsetAnimation = remember { Animatable(0f) }
-
-    fun releasePanelOffset() {
-        dragPullPx = 0f
-        panelOffsetJob?.cancel()
-        panelOffsetJob = scope.launch {
-            panelOffsetAnimation.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 320f))
-        }
-    }
-
-    val (animation, notifySelectionObserved) = remember(scope, tabsCount, geometry.pillHeight, geometry.pressedPillHeight) {
+    val (animation, notifySelectionObserved) = remember(scope, tabsCount, dimensions, isLtr) {
         createDockDragAnimation(
             scope = scope,
             tabsCount = tabsCount,
-            pressedScale = geometry.pressedPillHeight / geometry.pillHeight,
+            dimensions = dimensions,
             selectedTabIndex = { latestIndex },
             onTabSelected = { latestSelected(it) },
-            tabWidthPx = { latestWidth },
-            insetPx = { latestInset },
-            bodyWidthPx = { latestBodyWidth },
-            isLtr = { latestLtr },
-            onGestureStarted = {
-                dragPullPx = 0f
-                panelOffsetJob?.cancel()
-            },
-            onHorizontalDragDelta = { deltaX ->
-                dragPullPx += deltaX
-                val shift = latestMaxPanelShiftPx * tanh(dragPullPx / (latestBodyWidth * 0.45f).coerceAtLeast(1f))
-                panelOffsetJob?.cancel()
-                panelOffsetJob = scope.launch { panelOffsetAnimation.snapTo(shift) }
-            },
-            onGestureEnded = { releasePanelOffset() },
+            insetPx = inset,
+            bodyWidthPx = bodyWidth,
+            isLtr = isLtr,
         )
     }
-    LaunchedEffect(latestIndex, animation) {
-        notifySelectionObserved(latestIndex)
-        if (!animation.isPressed && animation.targetValue != latestIndex.toFloat()) {
-            animation.animateToValue(latestIndex.toFloat())
-        }
+    DisposableEffect(animation) {
+        onDispose { animation.dispose() }
     }
-    val lensVisible by remember(animation, geometry, backdrop) {
-        derivedStateOf {
-            backdrop != null && Build.VERSION.SDK_INT >= 33 && dockLensOpacity(
-                dockLensLift(
-                    dockLensScaleY(animation.scaleY, animation.velocity, geometry),
-                    animation.pressProgress,
-                    geometry,
-                ),
-            ) > 0f
-        }
+    // A host can decline onSelect without changing selectedIndex. Reconcile after the
+    // release has been composed, so a synchronous acceptance keeps its original trajectory.
+    LaunchedEffect(latestIndex, animation, animation.releaseSequence) {
+        notifySelectionObserved(latestIndex)
+    }
+
+    val direction = if (isLtr) 1f else -1f
+    fun sx() = 1f + geometry.baseExpansionX * animation.frame.base.position
+    fun sy() = 1f + geometry.baseExpansionY * animation.frame.base.position
+    fun panelX() = direction * animation.frame.panel.position
+    fun unscaledCenterX() = bodyWidth * 0.5f +
+        direction * (animation.frame.center.position - dimensions.lastCenter * 0.5f)
+    fun centerX() = bodyWidth * 0.5f + (unscaledCenterX() - bodyWidth * 0.5f) * sx() + panelX()
+    fun lensWidthPx() = minOf(animation.frame.width.position.fastRoundToInt(), dimensions.maxWidth.toInt()).coerceAtLeast(1)
+    fun lensHeightPx() = minOf(animation.frame.height.position.fastRoundToInt(), dimensions.maxHeight.toInt()).coerceAtLeast(1)
+    fun lensLeftPx() = (centerX() - lensWidthPx() * 0.5f).fastRoundToInt()
+    fun mix(): Float {
+        val frame = animation.frame
+        if (frame.isSettled) return 0f
+        // For two coaxial stadiums, the radius and the outermost cap bound containment.
+        // Leave one pixel for the rounding of the lens frame and base.
+        val dx = abs(centerX() - bodyWidth / 2f - panelX())
+        val overhang = maxOf((lensHeightPx() - baseHeightPx * sy()) * 0.5f,
+            dx + (lensWidthPx() - bodyWidth * sx()) * 0.5f)
+        val resized = abs(lensWidthPx() - dimensions.restWidth.fastRoundToInt()) > 1 ||
+            abs(lensHeightPx() - dimensions.restHeight.fastRoundToInt()) > 1
+        if (frame.glassMix <= 0f && overhang <= -1f && !resized) return 0f
+        return maxOf(frame.glassMix, (overhang / (0.18f * baseHeightPx)).coerceIn(0f, 1f) * 0.35f,
+            if (overhang > -1f || resized) 0.002f else 0f)
+    }
+    val lensVisible by remember(animation, geometry, backdrop, isLtr) {
+        derivedStateOf { backdrop != null && Build.VERSION.SDK_INT >= 33 && mix() > 0.001f }
     }
     val supportsLiveLens = backdrop != null && Build.VERSION.SDK_INT >= 33
     val recordedBase = if (supportsLiveLens) rememberLayerBackdrop() else null
@@ -402,32 +348,16 @@ internal fun LiquidBottomTabs(
     val lensBackdrop = if (backdrop != null && recordedBase != null) {
         rememberCombinedBackdrop(backdrop, recordedBase)
     } else null
+    // Snapshot mount ownership in composition so dockBaseGlass flips showRestPill in the exact
+    // same frame that the foreground lens Box enters or leaves the tree (no 1-frame gap/double tint).
+    val lensMounted = lensVisible && recordedBase != null && lensBackdrop != null && recordedLabels != null
     val baseRim = remember { dockRimHighlight() }
     val shadowCache = remember { DockFloatingShadowCache() }
     val lensShadowCache = remember { DockLensShadowCache() }
-
-    fun unscaledCenterX(): Float =
-        if (isLtr) inset + (animation.value + 0.5f) * tabWidth
-        else bodyWidth - inset - (animation.value + 0.5f) * tabWidth
-
-    fun centerX(): Float {
-        val sx = 1f + geometry.baseExpansionX * animation.pressProgress.coerceAtLeast(0f)
-        return bodyWidth / 2f + (unscaledCenterX() - bodyWidth / 2f) * sx + panelOffsetAnimation.value
-    }
-
-    fun lensRawWidthPx(): Float =
-        tabWidth * geometry.restWidthRatio *
-            dockLensScaleX(animation.scaleX, animation.velocity, geometry)
-
-    fun lensLeftPx(): Int = (centerX() - lensRawWidthPx() / 2f).fastRoundToInt()
-
-    fun lensWidthPx(): Int = lensRawWidthPx().fastRoundToInt()
-
-    fun lensHeightPx(): Int =
-        (pillHeightPx * dockLensScaleY(animation.scaleY, animation.velocity, geometry)).fastRoundToInt()
+    val labelCutoutCache = remember { DockLensOutlineCache() }
 
     fun lensFrameModifier(): Modifier = Modifier
-        .offset { IntOffset(lensLeftPx(), 0) }
+        .absoluteOffset { IntOffset(lensLeftPx(), 0) }
         .layout { measurable, _ ->
             val width = lensWidthPx()
             val height = lensHeightPx()
@@ -442,7 +372,7 @@ internal fun LiquidBottomTabs(
             ?: geometry.bodyWidth.roundToPx()
         val bodyH = constraints.maxHeight.takeIf { it != Constraints.Infinity }
             ?: geometry.height.roundToPx()
-        val padX = ceil(bodyWidth * 0.08f + maxPanelShiftPx).toInt().coerceAtLeast(0)
+        val padX = ceil(bodyWidth * 0.08f + dimensions.maxPanelShift).toInt().coerceAtLeast(0)
         val padY = ceil(geometry.opticalInset.toPx()).toInt().coerceAtLeast(0)
         val child = measurable.measure(Constraints.fixed(bodyW + padX * 2, bodyH + padY * 2))
         layout(bodyW, bodyH) { child.place(-padX, -padY) }
@@ -456,15 +386,15 @@ internal fun LiquidBottomTabs(
                 .testTag("dock-tabs")
                 .semantics {
                     this[DockSelectedIndex] = latestIndex
-                    this[DockLensPressProgress] = animation.pressProgress
-                    this[DockLensClarity] = animation.clarity
+                    this[DockLensPressProgress] = animation.frame.base.position
+                    this[DockLensClarity] = mix()
                     this[DockLensPosition] = animation.value
-                    this[DockDragVelocity] = animation.velocity
-                    this[DockLensWidthScale] = dockLensScaleX(animation.scaleX, animation.velocity, geometry)
-                    this[DockLensHeightScale] = dockLensScaleY(animation.scaleY, animation.velocity, geometry)
+                    this[DockDragVelocity] = animation.frame.center.velocity / tabWidth
+                    this[DockLensWidthScale] = animation.frame.width.position / dimensions.restWidth
+                    this[DockLensHeightScale] = animation.frame.height.position / dimensions.restHeight
                 }
                 .then(animation.modifier),
-            contentAlignment = Alignment.CenterStart,
+            contentAlignment = if (isLtr) Alignment.CenterStart else Alignment.CenterEnd,
         ) {
             // Outer unscaled 1:1 recording wrappers (no scaleX/scaleY!) so LayerBackdrop.drawBackdrop
             // replays recordedBase and recordedLabels at exact 1:1 screen scale without right/bottom drift,
@@ -479,38 +409,37 @@ internal fun LiquidBottomTabs(
                     Modifier
                         .matchParentSize()
                         .drawBehind {
-                            val p = animation.pressProgress.coerceAtLeast(0f)
-                            val sx = 1f + geometry.baseExpansionX * p
-                            val sy = 1f + geometry.baseExpansionY * p
                             shadowCache.draw(
                                 scope = this,
-                                cx = size.width * 0.5f + panelOffsetAnimation.value,
+                                cx = size.width * 0.5f + panelX(),
                                 bodyCy = size.height * 0.5f,
-                                w = bodyWidth * sx,
-                                h = baseHeightPx * sy,
+                                w = bodyWidth * sx(),
+                                h = baseHeightPx * sy(),
                             )
                         }
-                        .then(if (lensVisible && recordedBase != null) Modifier.layerBackdrop(recordedBase) else Modifier),
+                        .then(if (lensMounted) Modifier.layerBackdrop(recordedBase) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         Modifier.width(geometry.bodyWidth).height(geometry.height)
+                            .selectableGroup()
                             .graphicsLayer {
-                                val p = animation.pressProgress.coerceAtLeast(0f)
-                                translationX = panelOffsetAnimation.value
-                                scaleX = 1f + geometry.baseExpansionX * p
-                                scaleY = 1f + geometry.baseExpansionY * p
+                                translationX = panelX()
+                                scaleX = sx()
+                                scaleY = sy()
                             }
                             .then(if (backdrop != null) {
                                 Modifier.drawBackdrop(
                                     backdrop = backdrop, shape = { Capsule() },
                                     effects = {
-                                        val p = animation.pressProgress.coerceAtLeast(0f)
+                                        val p = animation.frame.base.position.coerceAtLeast(0f)
                                         dockBaseGlass(
                                             pressProgress = p,
-                                            clarity = animation.clarity,
+                                            glassMix = mix(),
+                                            bubbleCenterX = unscaledCenterX() - bodyWidth * 0.5f,
                                             pillCenter = Offset(unscaledCenterX() - size.width / 2f, 0f),
                                             pillHalfSize = Offset(tabWidth * geometry.restWidthRatio / 2f, geometry.pillHeight.toPx() / 2f),
+                                            drawSelectionPill = !lensMounted,
                                         )
                                     },
                                     highlight = { baseRim },
@@ -531,7 +460,7 @@ internal fun LiquidBottomTabs(
                                 // API 26-32 has no RuntimeShader foreground lens (dockLens early-returns), so keep the dark
                                 // selection pill visible and highlighted throughout press & cross-tab drag instead of vanishing.
                                 if (Build.VERSION.SDK_INT < 33 || backdrop == null) {
-                                    val press = animation.pressProgress.coerceIn(0f, 1f)
+                                    val press = animation.frame.base.position.coerceIn(0f, 1f)
                                     val width = tabWidth * geometry.restWidthRatio * lerp(1f, 1.06f, press)
                                     val height = geometry.pillHeight.toPx()
                                     val localCenterX = unscaledCenterX()
@@ -561,24 +490,11 @@ internal fun LiquidBottomTabs(
             }
             // Lifted droplet cast shadow sits strictly between Layer 1 (recordedBase) and Layer 2 (recordedLabels)
             // so 0% shadow leaks into recordedBase refraction and 0% darkens neighboring white tab glyphs.
-            if (lensVisible && lensBackdrop != null && recordedLabels != null) {
+            if (lensMounted) {
                 Box(
                     lensFrameModifier()
                         .drawBehind {
-                            val lensScaleY = dockLensScaleY(animation.scaleY, animation.velocity, geometry)
-                            val lensLift = dockLensLift(lensScaleY, animation.pressProgress, geometry)
-                            val liftFactor = lensLift.coerceIn(0f, 1f) * dockLensOpacity(lensLift)
-                            if (liftFactor > 0.01f) {
-                                lensShadowCache.draw(
-                                    scope = this,
-                                    cx = size.width * 0.5f,
-                                    bodyCy = size.height * 0.5f,
-                                    w = size.width,
-                                    h = size.height,
-                                    baseHeightPx = baseHeightPx,
-                                    liftFactor = liftFactor,
-                                )
-                            }
+                            lensShadowCache.draw(this, size.width, size.height, baseHeightPx, mix())
                         },
                 )
             }
@@ -591,17 +507,27 @@ internal fun LiquidBottomTabs(
                 Box(
                     Modifier
                         .matchParentSize()
-                        .then(if (lensVisible && recordedLabels != null) Modifier.layerBackdrop(recordedLabels) else Modifier),
+                        .then(if (lensMounted) Modifier.drawWithContent {
+                            // Clip only the displayed labels. LayerBackdrop records drawContent
+                            // into its own canvas, where this outer clip does not apply.
+                            val w = lensWidthPx().toFloat()
+                            val h = lensHeightPx().toFloat()
+                            val left = (size.width - bodyWidth.fastRoundToInt()) * 0.5f + lensLeftPx()
+                            val bodyH = baseHeightPx.fastRoundToInt()
+                            val top = ((size.height - bodyH) * 0.5f) + ((bodyH - h) * 0.5f).fastRoundToInt()
+                            val path = labelCutoutCache.pathFor(this, w, h, left, top)
+                            clipPath(path, ClipOp.Difference) { this@drawWithContent.drawContent() }
+                        } else Modifier)
+                        .then(if (lensMounted) Modifier.layerBackdrop(recordedLabels) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
                         Modifier.width(geometry.bodyWidth).height(geometry.height)
                             .selectableGroup()
                             .graphicsLayer {
-                                val p = animation.pressProgress.coerceAtLeast(0f)
-                                translationX = panelOffsetAnimation.value
-                                scaleX = 1f + geometry.baseExpansionX * p
-                                scaleY = 1f + geometry.baseExpansionY * p
+                                translationX = panelX()
+                                scaleX = sx()
+                                scaleY = sy()
                             }
                             .padding(horizontal = geometry.listInsetH, vertical = geometry.pillInsetY),
                         verticalAlignment = Alignment.CenterVertically,
@@ -609,68 +535,33 @@ internal fun LiquidBottomTabs(
                     )
                 }
             }
-            // Its own G2 continuous capsule renders the lifted 3D water-droplet lens in two aligned passes:
-            // (1) backdrop + base glass (360-deg concentric meniscus + 4-corner Cauchy prism);
-            // (2) transparent tab labels & badges (360-deg convex droplet stretch + dispersion),
-            // grouped under one alpha layer so release handoff dissolves cleanly without brightness dip.
-            if (lensVisible && lensBackdrop != null && recordedLabels != null) {
+            // Opaque backdrop replaces the raw glyphs inside the clip. Only the second pass
+            // puts glyphs back inside the lens, including during the spring handoff.
+            if (lensMounted) {
                 Box(lensFrameModifier()) {
-                    Box(
-                        Modifier
-                            .matchParentSize()
-                            .graphicsLayer {
-                                // Dissolve only after the shrinking capsule is well inside the base bar and refraction is subpixel.
-                                val lensLift = dockLensLift(
-                                    dockLensScaleY(animation.scaleY, animation.velocity, geometry),
-                                    animation.pressProgress,
-                                    geometry,
-                                )
-                                alpha = dockLensOpacity(lensLift)
-                            },
-                    ) {
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .drawPlainBackdrop(
-                                    backdrop = lensBackdrop,
-                                    shape = { Capsule() },
-                                    effects = {
-                                        val lensLift = dockLensLift(
-                                            dockLensScaleY(animation.scaleY, animation.velocity, geometry),
-                                            animation.pressProgress,
-                                            geometry,
-                                        )
-                                        val p = animation.pressProgress.coerceAtLeast(0f)
-                                        val sx = 1f + geometry.baseExpansionX * p
-                                        val sy = 1f + geometry.baseExpansionY * p
-                                        val lensCenterX = lensLeftPx() + lensWidthPx() * 0.5f
-                                        val baseCenterInLens = Offset((bodyWidth * 0.5f + panelOffsetAnimation.value) - lensCenterX, 0f)
-                                        val baseHalfSizePx = Offset(bodyWidth * sx * 0.5f, baseHeightPx * sy * 0.5f)
-                                        dockLens(
-                                            progress = lensLift,
-                                            baseCenter = baseCenterInLens,
-                                            baseHalfSize = baseHalfSizePx,
-                                        )
-                                    },
-                                ),
-                        )
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .drawPlainBackdrop(
-                                    backdrop = recordedLabels,
-                                    shape = { Capsule() },
-                                    effects = {
-                                        val lensLift = dockLensLift(
-                                            dockLensScaleY(animation.scaleY, animation.velocity, geometry),
-                                            animation.pressProgress,
-                                            geometry,
-                                        )
-                                        dockLabelLens(progress = lensLift)
-                                    },
-                                ),
-                        )
+                    fun lensCenter() = lensLeftPx() + lensWidthPx() * 0.5f
+                    val basePosition = {
+                        Offset(bodyWidth * 0.5f + panelX() - lensCenter(), 0f)
                     }
+                    val baseSize = { Offset(bodyWidth * sx() * 0.5f, baseHeightPx * sy() * 0.5f) }
+                    Box(
+                        Modifier.matchParentSize().drawPlainBackdrop(
+                            backdrop = lensBackdrop,
+                            shape = { DockLensShape },
+                            effects = { dockLens(mix(), baseHeightPx, basePosition(), baseSize()) },
+                        ),
+                    )
+                    Box(
+                        Modifier.matchParentSize().drawPlainBackdrop(
+                            backdrop = recordedLabels,
+                            shape = { DockLensShape },
+                            effects = {
+                                val step = direction * tabWidth * sx()
+                                val slotOrigin = basePosition().x - step * (tabsCount - 1) * 0.5f
+                                dockLabelLens(mix(), baseHeightPx, slotOrigin, step, tabsCount)
+                            },
+                        ),
+                    )
                 }
             }
         }
@@ -679,34 +570,21 @@ internal fun LiquidBottomTabs(
 
 internal const val DockHoldDwellNanos = 95_000_000L
 
-internal fun dockContinuousSlot(
-    x: Float,
-    insetPx: Float,
-    tabWidthPx: Float,
-    tabsCount: Int,
-): Float = ((x - insetPx) / tabWidthPx.coerceAtLeast(1f) - 0.5f)
-    .coerceIn(0f, (tabsCount - 1).toFloat())
-
 internal fun createDockDragAnimation(
     scope: CoroutineScope,
     tabsCount: Int,
-    pressedScale: Float,
+    dimensions: DockMotionDimensions,
     selectedTabIndex: () -> Int,
     onTabSelected: (Int) -> Unit,
-    tabWidthPx: () -> Float,
-    insetPx: () -> Float,
-    bodyWidthPx: () -> Float,
-    isLtr: () -> Boolean = { true },
-    onGestureStarted: () -> Unit = {},
-    onHorizontalDragDelta: (Float) -> Unit = {},
-    onGestureEnded: () -> Unit = {},
+    insetPx: Float,
+    bodyWidthPx: Float,
+    isLtr: Boolean = true,
 ): Pair<DampedDragAnimation, (Int) -> Unit> {
     var acceptedIndex = selectedTabIndex()
     var inFlightDispatchedIndex = -1
     var externalOverride = false
-    var pointerX = 0f
+    var pressedSlot = 0
     var dwellJob: Job? = null
-    var reconcileJob: Job? = null
     var dwellCandidate = -1
     lateinit var animation: DampedDragAnimation
 
@@ -716,21 +594,14 @@ internal fun createDockDragAnimation(
         dwellCandidate = -1
     }
 
-    fun cancelReconcile() {
-        reconcileJob?.cancel()
-        reconcileJob = null
-    }
-
     fun observeSelection(currentSelected: Int): Boolean {
         if (!externalOverride) {
             if (inFlightDispatchedIndex != -1 && currentSelected == inFlightDispatchedIndex) {
                 acceptedIndex = inFlightDispatchedIndex
                 inFlightDispatchedIndex = -1
-                cancelReconcile()
             } else if (currentSelected != acceptedIndex && currentSelected != inFlightDispatchedIndex) {
                 externalOverride = true
                 cancelDwell()
-                cancelReconcile()
             }
         }
         return externalOverride
@@ -786,82 +657,45 @@ internal fun createDockDragAnimation(
         }
     }
 
+    fun fingerSlot(x: Float): Float {
+        val logicalX = if (isLtr) x else bodyWidthPx - x
+        return (logicalX - insetPx) / dimensions.slotWidth - 0.5f
+    }
+
     animation = DampedDragAnimation(
         animationScope = scope,
-        initialValue = selectedTabIndex().toFloat(),
-        valueRange = 0f..(tabsCount - 1).toFloat(),
-        visibilityThreshold = 0.001f,
-        initialScale = 1f,
-        pressedScale = pressedScale,
+        dimensions = dimensions,
+        initialSlot = selectedTabIndex().toFloat(),
+        onDispose = { cancelDwell() },
         onDragStarted = { position ->
             val currentSelected = selectedTabIndex()
             acceptedIndex = currentSelected
             inFlightDispatchedIndex = -1
             externalOverride = false
-            pointerX = position.x
             cancelDwell()
-            cancelReconcile()
-            onGestureStarted()
-            val x = if (isLtr()) position.x else bodyWidthPx() - position.x
-            val continuousSlot = dockContinuousSlot(x, insetPx(), tabWidthPx(), tabsCount)
-            val pressedSlot = dockTargetIndex(continuousSlot, tabsCount)
-            // Keep target centered when pressing within the active tab to prevent an off-center twitch;
-            // pressing a different tab glides directly toward the finger coordinate and commits on UP
-            // unless actual horizontal drag (delta.x != 0f) arms held-drag live switching.
-            updateValue(if (pressedSlot == currentSelected) currentSelected.toFloat() else continuousSlot)
+            pressedSlot = dockTargetIndex(fingerSlot(position.x), tabsCount)
+            lift(currentSelected.toFloat())
         },
         onDragStopped = {
             cancelDwell()
-            cancelReconcile()
             val overridden = observeSelection(selectedTabIndex())
-            val currentSelected = selectedTabIndex()
-            val index = if (overridden) {
-                currentSelected
-            } else {
-                dockTargetIndex(targetValue, tabsCount)
+            val index = when {
+                overridden -> selectedTabIndex()
+                isDragging -> dockTargetIndex(targetValue, tabsCount)
+                else -> pressedSlot
             }
-            updateValue(index.toFloat())
-            onGestureEnded()
-            if (!overridden && index != effectiveSelectedIndex()) {
-                dispatchSelectionFromGesture(index)
-            }
-            if (!externalOverride && inFlightDispatchedIndex != -1) {
-                // Allow async hosts a couple of frames to commit selection; if the host rejects
-                // onSelect (e.g., auth gate), reconcile the visual capsule back to selectedTabIndex().
-                reconcileJob = scope.launch {
-                    withFrameNanos { }
-                    withFrameNanos { }
-                    if (animation.isPressed) return@launch
-                    val hostSelected = selectedTabIndex()
-                    if (inFlightDispatchedIndex != -1 && hostSelected != inFlightDispatchedIndex) {
-                        acceptedIndex = hostSelected
-                        inFlightDispatchedIndex = -1
-                        animation.animateToValue(hostSelected.toFloat())
-                    }
-                }
-            }
+            if (!overridden && !isDragging && index != effectiveSelectedIndex()) animateToValue(index.toFloat())
+            else release(index.toFloat())
+            if (!overridden) dispatchSelectionFromGesture(index)
         },
         onDragCancelled = {
             cancelDwell()
-            cancelReconcile()
-            val settledSelected = if (!externalOverride && inFlightDispatchedIndex != -1) {
-                inFlightDispatchedIndex
-            } else {
-                selectedTabIndex()
-            }
-            acceptedIndex = settledSelected
-            inFlightDispatchedIndex = -1
-            updateValue(settledSelected.toFloat())
-            onGestureEnded()
+            release(selectedTabIndex().toFloat())
         },
-        onDrag = { _, delta ->
-            observeSelection(selectedTabIndex())
-            if (delta.x != 0f) {
-                pointerX += delta.x
-                val x = if (isLtr()) pointerX else bodyWidthPx() - pointerX
-                val continuousSlot = dockContinuousSlot(x, insetPx(), tabWidthPx(), tabsCount)
-                updateValue(continuousSlot)
-                onHorizontalDragDelta(delta.x)
+        onDrag = { position ->
+            if (!observeSelection(selectedTabIndex())) {
+                val finger = fingerSlot(position.x)
+                drag(finger.coerceIn(0f, (tabsCount - 1).toFloat()), finger)
                 updateDwellForTarget(this)
             }
         },
@@ -869,11 +703,20 @@ internal fun createDockDragAnimation(
 
     val onSelectionObserved: (Int) -> Unit = { currentSelected ->
         if (animation.isPressed) {
-            observeSelection(currentSelected)
+            if (observeSelection(currentSelected) && animation.targetValue != currentSelected.toFloat()) {
+                if (!animation.isDragging && pressedSlot == currentSelected) animation.lift(currentSelected.toFloat())
+                else animation.animateToValue(currentSelected.toFloat())
+            }
         } else {
+            val rejected = inFlightDispatchedIndex != -1 && currentSelected == acceptedIndex &&
+                currentSelected != inFlightDispatchedIndex
             acceptedIndex = currentSelected
             inFlightDispatchedIndex = -1
             externalOverride = false
+            if (animation.targetValue != currentSelected.toFloat()) {
+                if (rejected) animation.release(currentSelected.toFloat())
+                else animation.animateToValue(currentSelected.toFloat())
+            }
         }
     }
     return animation to onSelectionObserved
@@ -881,11 +724,3 @@ internal fun createDockDragAnimation(
 
 internal fun dockTargetIndex(value: Float, tabsCount: Int): Int =
     value.fastRoundToInt().coerceIn(0, tabsCount - 1)
-
-internal fun dockLensLift(lensScaleY: Float, pressProgress: Float, geometry: DockGeometry): Float {
-    val fullRise = (geometry.pressedPillHeight / geometry.pillHeight - 1f).coerceAtLeast(0.05f)
-    val geomLift = ((lensScaleY - 1f) / fullRise).coerceIn(0f, 1.15f)
-    return (0.78f * geomLift + 0.22f * pressProgress.coerceAtLeast(0f)).coerceIn(0f, 1.15f)
-}
-
-internal fun dockLensOpacity(lensLift: Float): Float = (lensLift / 0.14f).coerceIn(0f, 1f)

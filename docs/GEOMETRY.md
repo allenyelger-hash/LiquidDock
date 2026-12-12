@@ -1,6 +1,6 @@
 # Geometry
 
-The complete four-slot strip uses the geometry below. Heights and widths scale from a single base height `H` in dp. For widths outside 308–422dp, the material keeps the corresponding end of the calibrated scale. Actual strip width still governs available side room. Without the optional action the bar is centered at the same calibrated width. Three and five slots are experimental and their proportions are uncalibrated.
+The complete four-slot strip uses the geometry below. Heights and widths scale from a single base height `H` in dp. The calibrated scale spans 308–422dp. On wider screens the strip keeps its maximum size. On narrower screens the bar retains the minimum calibrated size while the visible controls fit within 90% of the available width. Below that point the bar, slots and optional circular action shrink together. The bar is centered when displayed alone. Three and five slots are experimental and their proportions are uncalibrated.
 
 | Constant | Expression | Meaning |
 | --- | --- | --- |
@@ -17,10 +17,11 @@ The complete four-slot strip uses the geometry below. Heights and widths scale f
 | `K_REST_WIDTH_RATIO` | `2 * (K_INSET_H + 0.5 * K_SLOT_4 − K_PILL_INSET_Y) / K_SLOT_4 ≈ 1.27566` | Resting pill width over slot width |
 | `K_PRESSED_WIDTH_RATIO` | `1.4150 * K_LENS_H / K_SLOT_4 ≈ 1.62844` | Held lens width over slot width |
 
-`H = clamp(stripWidth, 308dp, 422dp) * K_STRIP_FILL / K_DOCK_TOTAL`. The resting selection is approximately 1.546:1 and maintains the same left/right and top/bottom margin in the end slots. The held lens is 1.415:1 before velocity deformation. Base expansion is 0.045 on both axes and panel shift is capped at `0.055 * H`.
+The calibrated height is `clamp(stripWidth, 308dp, 422dp) * K_STRIP_FILL / K_DOCK_TOTAL`. Its upper bound for the current layout is `stripWidth * K_STRIP_FILL / visibleWidthRatio`, where the ratio is `K_DOCK_TOTAL` with the action and `K_DOCK_BODY` for the bar alone. The resting selection is approximately 1.546:1 and maintains the same left/right and top/bottom margin in the end slots. The held lens is 1.415:1 before velocity deformation. Base expansion is 0.045 on both axes and panel shift is capped at `0.055 * H`.
 
 ```text
-sideRoom = (stripWidth − bodyWidth − actionGap − actionDiameter) / 2
+actionWidth = if (hasAction) actionGap + actionDiameter else 0dp
+sideRoom = (stripWidth − bodyWidth − actionWidth) / 2
 endExpansionShift = slotWidth(4) * (1.5 * 0.045)
 safeWidth = slotWidth(4) + 2 * (sideRoom + listInsetH − maxPanelShift − endExpansionShift − 0.5dp)
 maxVelocityStretch = clamp(safeWidth / (slotWidth(4) * K_PRESSED_WIDTH_RATIO) − 1, 0, 0.157)
@@ -41,4 +42,4 @@ The width scale is clamped one floating-point ULP below the capture envelope to 
 | 480 | 65.87 | 301.68 | 12.25 | 68.34 | 87.18 | 111.29 | 78.65 | 102.97 | 15.70% |
 | 600 | 65.87 | 301.68 | 12.25 | 68.34 | 87.18 | 111.29 | 78.65 | 102.97 | 15.70% |
 
-Labels are white semibold at `0.228 * H` converted to sp, with a 24sp line height and a low-alpha shadow. Labels and badges keep their own typography independently of the host theme. Badge font and line height are `0.18 * H` and `0.215 * H`. Action icon size is `0.415 * H`.
+Labels default to white semibold at `0.228 * H` converted to sp, with a line height of `0.375 * H` converted to sp and a low-alpha shadow. Labels and badges keep their own typography independently of the host theme. Badge font and line height are `0.18 * H` and `0.215 * H`. Action icon size is `0.415 * H`.
