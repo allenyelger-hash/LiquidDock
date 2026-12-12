@@ -56,6 +56,7 @@ includeBuild("../LiquidDock") {
 
 ```kotlin
 import android.os.Build
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,9 +69,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.allenyelgerhash.liquiddock.DockBottomGap
 import io.github.allenyelgerhash.liquiddock.LiquidDock
-import io.github.allenyelgerhash.liquiddock.LiquidDockDefaults
 import io.github.allenyelgerhash.liquiddock.LiquidDockTab
+import io.github.allenyelgerhash.liquiddock.dockClear
 
 @Composable
 fun DockScreen() {
@@ -79,7 +81,7 @@ fun DockScreen() {
     val backdrop = if (Build.VERSION.SDK_INT >= 31) rememberLayerBackdrop() else null
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val bottomClearance = LiquidDockDefaults.contentClearance(maxWidth)
+        val bottomClearance = dockClear(maxWidth, hasAction = false)
         val capture = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
         Box(
             Modifier
@@ -98,13 +100,16 @@ fun DockScreen() {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(bottom = DockBottomGap),
         )
     }
 }
 ```
 
-给底栏后方的页面内容加上 `layerBackdrop`，让玻璃材质能采样页面；`backdrop` 传入 `null` 时使用静态底色。`badgeCount > 0` 时显示数字角标（超过 99 显示 `99+`）。同时传入 `actionIcon` 和 `onAction` 可显示圆形按钮，并用 `actionLabel` 为按钮提供无障碍名称。可通过 `LiquidDockDefaults.colors()` 自定义前景、角标和降级底色，通过 `LiquidDockDefaults.contentClearance(maxWidth)` 获取列表底部避让高度。三槽和五槽为实验布局，比例尚未校准。
+给底栏后方的页面内容加上 `layerBackdrop`，让玻璃材质能采样页面；`backdrop` 传入 `null` 时使用静态底色。`badgeCount > 0` 时显示数字角标（超过 99 显示 `99+`）。同时传入 `actionIcon` 和 `onAction` 可显示圆形按钮，并用 `actionLabel` 为按钮提供无障碍名称。可通过 `LiquidDockDefaults.colors()` 自定义前景、角标和降级底色。三槽和五槽为实验布局，比例尚未校准。
+
+底栏与系统导航栏之间建议留出 `DockBottomGap`。`dockOccupiedHeight(stripWidth, hasAction)` 包含这段间距和透镜外沿，`dockClear(stripWidth, hasAction)` 额外预留 30 dp 给滚动内容。没有圆形按钮时传入 `hasAction = false`，以适配窄屏。
 
 ## 兼容性
 
@@ -114,7 +119,7 @@ fun DockScreen() {
 | API 31–32 | 实时模糊、中性色调与高光，选中胶囊由绘制实现 |
 | API 26–30 | 静态深色底色，保留相同的选中反馈和手势交互 |
 
-连接设备后运行 `./gradlew :sample:installDebug`，然后打开示例应用。示例包含纵向滑动的深色和彩色内容流、浅色消息列表，也支持放入本地短片和图片。[示例素材说明](sample/CREDITS.md)
+连接设备后运行 `./gradlew :sample:installDebug`，然后打开示例应用。录屏舞台包含「首页 / 朋友 / 消息 / 我」四页，支持双视频流竖滑、消息和作品格滚动，也可导入本地短片和图片。[示例素材说明](sample/CREDITS.md)
 
 ## 设计文档
 

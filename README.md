@@ -56,6 +56,7 @@ includeBuild("../LiquidDock") {
 
 ```kotlin
 import android.os.Build
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,9 +69,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.allenyelgerhash.liquiddock.DockBottomGap
 import io.github.allenyelgerhash.liquiddock.LiquidDock
-import io.github.allenyelgerhash.liquiddock.LiquidDockDefaults
 import io.github.allenyelgerhash.liquiddock.LiquidDockTab
+import io.github.allenyelgerhash.liquiddock.dockClear
 
 @Composable
 fun DockScreen() {
@@ -79,7 +81,7 @@ fun DockScreen() {
     val backdrop = if (Build.VERSION.SDK_INT >= 31) rememberLayerBackdrop() else null
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val bottomClearance = LiquidDockDefaults.contentClearance(maxWidth)
+        val bottomClearance = dockClear(maxWidth, hasAction = false)
         val capture = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
         Box(
             Modifier
@@ -98,13 +100,16 @@ fun DockScreen() {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(bottom = DockBottomGap),
         )
     }
 }
 ```
 
-Capture the page under the dock with `layerBackdrop`; passing `null` renders a tinted fallback surface. Tabs show a badge when `badgeCount > 0` (`99+` above 99). Supply both `actionIcon` and `onAction` to show the circular action, along with an accessible `actionLabel`. Customize foreground, badge, and fallback colors via `LiquidDockDefaults.colors()`, and reserve scroll clearance using `LiquidDockDefaults.contentClearance(maxWidth)`. Three and five slots are experimental and their proportions are uncalibrated.
+Capture the page under the dock with `layerBackdrop`; passing `null` renders a tinted fallback surface. Tabs show a badge when `badgeCount > 0` (`99+` above 99). Supply both `actionIcon` and `onAction` to show the circular action, along with an accessible `actionLabel`. Customize foreground, badge, and fallback colors via `LiquidDockDefaults.colors()`. Three and five slots are experimental and their proportions are uncalibrated.
+
+Use `DockBottomGap` above the navigation bar inset. `dockOccupiedHeight(stripWidth, hasAction)` includes that gap and the optical overhang. `dockClear(stripWidth, hasAction)` adds 30 dp of scroll clearance. Pass `hasAction = false` for a dock without the circular button so the calculation accounts for its size on narrow screens.
 
 ## Compatibility
 
@@ -114,7 +119,7 @@ Capture the page under the dock with `layerBackdrop`; passing `null` renders a t
 | API 31–32 | Live blur, neutral tint, highlight and drawn selection capsule |
 | API 26–30 | Static dark tint and the same selection and gesture behavior |
 
-Run `./gradlew :sample:installDebug` to open the stage on a connected device. It includes a vertical dark/color feed, a light message list, and optional [local clips and images](sample/CREDITS.md).
+Run `./gradlew :sample:installDebug` to open the stage on a connected device. The four-page recording stage includes Home and Friends video feeds, Messages, and a scrollable profile, with optional [local clips and images](sample/CREDITS.md).
 
 ## Documentation
 
