@@ -1,137 +1,193 @@
-# LiquidDock
+<h1 align="center">LiquidDock</h1>
 
-[![Android CI](https://github.com/allenyelger-hash/LiquidDock/actions/workflows/ci.yml/badge.svg)](https://github.com/allenyelger-hash/LiquidDock/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![API](https://img.shields.io/badge/API-26%2B-brightgreen.svg)](docs/COMPATIBILITY.md)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4.svg)](https://developer.android.com/compose)
+<p align="center">
+  为 Jetpack Compose 打造的液态玻璃底部导航栏
+</p>
 
-[English](README.md) · [Releases 与示例 APK](https://github.com/allenyelger-hash/LiquidDock/releases)
+<p align="center">
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4">
+    <img src="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.webp" width="660" alt="真机录屏中，玻璃透镜跟随手指滑过四个标签，背后的视频仍在播放">
+  </a>
+</p>
 
-LiquidDock 是一个 Jetpack Compose 底部导航栏。凸起的玻璃透镜会跟随手指拖动，借助 AGSL `RuntimeShader` 分别对页面内容和标签文字产生折射，松手后收拢成亮度自适应的深色选中胶囊。四个文字标签经过比例校准，支持数字角标、触感反馈和独立的圆形操作按钮。
+<p align="center">
+  <a href="README.md">English</a> &nbsp;·&nbsp;
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4">真机录屏</a> &nbsp;·&nbsp;
+  <a href="https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/liquiddock-sample-0.1.0.apk">下载示例 APK (v0.1.0)</a> &nbsp;·&nbsp;
+  <a href="#接入项目">快速接入</a>
+</p>
 
-## 真机演示
+按住当前标签，深色胶囊会鼓起，变成一枚跟手移动的玻璃透镜。慢慢划过文字，留意字形和背后的视频是怎样分别弯折的。拖到另一个标签上稍作停留，松手前就能切换页面。
 
-[![LiquidDock 真机动态预览](https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.webp)](https://github.com/allenyelger-hash/LiquidDock/releases/download/v0.1.0/demo.mp4)
+**支持 Android 8.0 及以上** · Android 13 起支持完整折射 · [各版本效果](docs/COMPATIBILITY.md)
 
-演示将 LiquidDock 集成到本地 ComposeReels 示例中，用 Android 真机在 60 Hz 模式下录制（点击预览可观看完整 MP4）。画面展示了视频播放、发现页、浅色消息列表和个人主页，以及底栏的切换与拖动。如果想免编译直接在手机上体验，可前往 [Releases](https://github.com/allenyelger-hash/LiquidDock/releases/tag/v0.1.0) 下载预构建的 `liquiddock-sample-0.1.0.apk`。[影片片段署名和示例改编说明](sample/CREDITS.md)
+## 接入项目
 
-## 光学实测
+以下示例基于 `main` 分支。上方的 APK 是 [v0.1.0 发布版](https://github.com/allenyelger-hash/LiquidDock/releases/tag/v0.1.0)。要使用[新的底部间距 API 和四页面示例](CHANGELOG.md#unreleased)，请用当前源码构建。
 
-![四幅测量图，依次展示底座纵向亮度剖面、阴影衰减、透镜色散和文字亮度时序](docs/media/optical-characterization.png)
+**1. 克隆仓库**
 
-受控 Android 渲染中，亮底、彩底和暗底的底座上下缘均能测出高光峰值。持按时，透镜肩部的红蓝通道差范围比中心更宽。选中标签最亮 12 个像素的平均亮度在 37 个采样时刻均为 1.000。[测量方法及采样数据](docs/CALIBRATION.md#controlled-render-measurements)
+在 Android 项目的上一级目录运行以下命令。示例使用 JDK 17、Android SDK 37 和 [Kotlin 2.4.20](gradle/libs.versions.toml)。
 
-## 接入 Compose 项目
-
-本项目使用 JDK 17 和 Android SDK 37 构建。
-
-### 方式一：发布到本地 Maven
-
-```bash
-./gradlew :liquid-dock:publishToMavenLocal
+```sh
+git clone https://github.com/allenyelger-hash/LiquidDock.git
 ```
 
-在你的项目 `settings.gradle.kts` 中加入 `mavenLocal()`，并在模块 `build.gradle.kts` 中添加依赖：
+**2. 引入源码**
+
+在应用项目的 `settings.gradle.kts` 顶层添加一行。
+
+```kotlin
+includeBuild("../LiquidDock")
+```
+
+**3. 添加依赖**
+
+在应用模块的 `build.gradle.kts` 中引入 LiquidDock 和示例用到的 Compose Foundation。Gradle 会直接编译本地源码。
 
 ```kotlin
 dependencies {
     implementation("io.github.allenyelgerhash:liquid-dock:0.1.0")
+    implementation("androidx.compose.foundation:foundation")
 }
 ```
 
-### 方式二：Gradle 组合构建
+<details>
+<summary>也可以通过本地 Maven 仓库接入</summary>
 
-将 LiquidDock 仓库克隆到你的项目旁边，在 `settings.gradle.kts` 中添加：
+在 LiquidDock 根目录运行 `./gradlew :liquid-dock:publishToMavenLocal`。使用这种方式时，跳过第 2 步，在应用项目的 `settings.gradle.kts` 中为 LiquidDock 添加本地仓库。第 3 步的依赖保持不变。
 
 ```kotlin
-includeBuild("../LiquidDock") {
-    dependencySubstitution {
-        substitute(module("io.github.allenyelgerhash:liquid-dock"))
-            .using(project(":liquid-dock"))
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        mavenLocal {
+            content { includeGroup("io.github.allenyelgerhash") }
+        }
     }
 }
 ```
 
-## 最小用法
+更新 LiquidDock 源码后，重新运行发布命令即可。
+
+</details>
+
+## 让列表从玻璃下方滚过
+
+复制下方的完整示例，在 `setContent` 中调用 `PaletteScreen()`。上下滚动，观察色带经过底栏边缘时的变化。横向拖动透镜，试试从「海蓝」切到「玫瑰」。
+
+把 `layerBackdrop` 加在要采样的列表上，再把 `LiquidDock` 放在同一个容器里，叠在列表上方。这样透镜只会采到页面内容，不会把底栏本身也录进去。
+
+```kotlin
+LiquidDock(
+    backdrop = backdrop,
+    tabs = tabs,
+    selectedIndex = selected,
+    onSelect = { selected = it },
+    modifier = Modifier.align(Alignment.BottomCenter)
+        .fillMaxWidth().padding(bottom = DockBottomGap),
+)
+```
+
+<details>
+<summary><strong>展开完整 Compose 示例</strong></summary>
 
 ```kotlin
 import android.os.Build
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import io.github.allenyelgerhash.liquiddock.DockBottomGap
-import io.github.allenyelgerhash.liquiddock.LiquidDock
-import io.github.allenyelgerhash.liquiddock.LiquidDockTab
-import io.github.allenyelgerhash.liquiddock.dockClear
+import io.github.allenyelgerhash.liquiddock.*
 
 @Composable
-fun DockScreen() {
-    val tabs = listOf("首页", "发现", "消息", "我").map { LiquidDockTab(it) }
-    var selected by remember { mutableIntStateOf(0) }
+fun PaletteScreen() {
+    val tabs = remember { listOf("海蓝", "薄荷", "玫瑰", "琥珀").map { LiquidDockTab(it) } }
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    val hue = when (selected) {
+        0 -> 215f
+        1 -> 165f
+        2 -> 340f
+        else -> 40f
+    }
     val backdrop = if (Build.VERSION.SDK_INT >= 31) rememberLayerBackdrop() else null
+    val capture = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val bottomClearance = dockClear(maxWidth, hasAction = false)
-        val capture = if (backdrop == null) Modifier else Modifier.layerBackdrop(backdrop)
-        Box(
-            Modifier
-                .fillMaxSize()
-                .then(capture)
-                .padding(PaddingValues(bottom = bottomClearance)),
-            contentAlignment = Alignment.Center,
+    BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().then(capture).background(Color(0xFF151825)),
+            contentPadding = PaddingValues(bottom = dockClear(maxWidth, hasAction = false)),
         ) {
-            Text(tabs[selected].label)
+            items(24) { index ->
+                val color = Color.hsv(hue, 0.72f, 1f - index * 0.035f)
+                Spacer(Modifier.fillMaxWidth().height(88.dp).background(color))
+            }
         }
         LiquidDock(
             backdrop = backdrop,
             tabs = tabs,
             selectedIndex = selected,
             onSelect = { selected = it },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = DockBottomGap),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth().padding(bottom = DockBottomGap),
         )
     }
 }
 ```
 
-给底栏后方的页面内容加上 `layerBackdrop`，让玻璃材质能采样页面；`backdrop` 传入 `null` 时使用静态底色。`badgeCount > 0` 时显示数字角标（超过 99 显示 `99+`）。同时传入 `actionIcon` 和 `onAction` 可显示圆形按钮，并用 `actionLabel` 为按钮提供无障碍名称。可通过 `LiquidDockDefaults.colors()` 自定义前景、角标和降级底色。三槽和五槽为实验布局，比例尚未校准。
+</details>
 
-底栏与系统导航栏之间建议留出 `DockBottomGap`。`dockOccupiedHeight(stripWidth, hasAction)` 包含这段间距和透镜外沿，`dockClear(stripWidth, hasAction)` 额外预留 30 dp 给滚动内容。没有圆形按钮时传入 `hasAction = false`，以适配窄屏。
+换成自己的页面时，让列表铺满整个容器，把 `dockClear` 留出的空间加到列表的 `contentPadding` 里。这样最后一项能滚到底栏上方，玻璃背后也始终有内容可采样。
 
-## 兼容性
-
-| Android | 材质效果 |
+| 想要的效果 | 接入方式 |
 | --- | --- |
-| API 33 及以上 | 实时底座与透镜效果，标签文字独立折射 |
-| API 31–32 | 实时模糊、中性色调与高光，选中胶囊由绘制实现 |
-| API 26–30 | 静态深色底色，保留相同的选中反馈和手势交互 |
+| 切换页面 | 由应用维护 `selectedIndex`。点击、拖到某一项停留 95 毫秒或松手时，底栏都可能通过 `onSelect` 请求切换。 |
+| 标签和角标 | 推荐使用已校准的四个标签，三个和五个仍属实验布局。`LiquidDockTab("消息", badgeCount = 8)` 显示数字角标，传 0 隐藏，超过 99 显示 `99+`。 |
+| 独立的圆形按钮 | 同时传入 `actionIcon` 和 `onAction`，用 `actionLabel` 提供无障碍名称。计算间距时设为 `hasAction = true`。 |
+| 避免遮挡 | `dockOccupiedHeight` 包含透镜外沿和 `DockBottomGap`，`dockClear` 再多留 30 dp。系统导航栏的高度需要单独预留一次。 |
+| 调整颜色与触感 | 用 `LiquidDockDefaults.colors()` 修改文字、角标和降级底色。设为 `hapticFeedbackEnabled = false` 可关闭触感反馈。 |
 
-连接设备后运行 `./gradlew :sample:installDebug`，然后打开示例应用。录屏舞台包含「首页 / 朋友 / 消息 / 我」四页，支持双视频流竖滑、消息和作品格滚动，也可导入本地短片和图片。[示例素材说明](sample/CREDITS.md)
+[查看公开 API](liquid-dock/src/main/java/io/github/allenyelgerhash/liquiddock/LiquidDock.kt) · [查看完整示例页面](sample/src/main/java/io/github/allenyelgerhash/liquiddock/sample/MainActivity.kt)
 
-## 设计文档
+## 在手机上体验
 
-- [渲染架构](docs/ARCHITECTURE.md)
-- [几何与比例](docs/GEOMETRY.md)
-- [光学效果](docs/OPTICS.md)
-- [手势与交互](docs/INTERACTION.md)
-- [效果校准](docs/CALIBRATION.md)
-- [兼容性细节](docs/COMPATIBILITY.md)
+连接设备，在 LiquidDock 根目录运行 `./gradlew :sample:installDebug`。Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。打开示例应用，在「首页」和「朋友」分别滑动几页，再拖到「消息」和「我」，观察玻璃底栏切到浅色背景时的变化。
 
-## 许可证与致谢
+示例可离线运行，默认会生成演示画面。也可以[导入本地视频和图片](sample/CREDITS.md)，用自己的素材测试。
 
-LiquidDock 采用 Apache-2.0 许可证，基于 Kyant 的 Backdrop 和 Shapes，并改编了 AndroidLiquidGlass 的部分组件。本项目实现了归一化几何体系、三套光学着色器的校准、色散、菲涅耳高光与暗边曲线、双层录制、阴影缓存和交互时序。示例 APK 随附上游许可证。[项目许可证](LICENSE) · [上游归属与本项目贡献](NOTICE) · [随附的上游许可证](third_party/AndroidLiquidGlass-LICENSE.txt)
+| Android 版本 | 提供页面背景后能看到的效果 |
+| --- | --- |
+| 13 及以上 · API 33+ | AGSL 着色器分别对页面和标签文字做实时折射。 |
+| 12 / 12L · API 31–32 | 实时模糊、着色和高光，选中项显示为圆角胶囊。 |
+| 8–11 · API 26–30 | 静态底色，保留点击和拖动交互。 |
 
-LiquidDock 与上游项目及任何第三方 App 均无隶属或背书关系。
+**为什么只看到一层底色？** 先检查 `backdrop`。任何版本传入 `null` 都会使用静态底色。如果只有视频没有出现在玻璃里，可以参考[示例播放器布局](sample/src/main/res/layout/stage_video.xml)，用 `TextureView` 让视频画面参与采样。
+
+## 实现原理
+
+[渲染流程](docs/ARCHITECTURE.md) · [尺寸与比例](docs/GEOMETRY.md) · [手势和弹簧动画](docs/INTERACTION.md) · [光学模型](docs/OPTICS.md)
+
+<details>
+<summary>查看 Android 14 上的早期光学校准数据</summary>
+
+![底栏边缘亮度、阴影衰减、色散与标签亮度](docs/media/optical-characterization.png)
+
+这组受控渲染数据采集于最近一次透镜调校之前。图中可以看到边缘高光峰值的位置，以及透镜边缘红蓝通道的分离程度。
+
+[测量方法](docs/CALIBRATION.md#controlled-render-measurements) · [原始数据](docs/evidence/optical-characterization.csv)
+
+</details>
+
+## 许可与致谢
+
+采用 [Apache 2.0](LICENSE) 许可。项目基于 Kyant 的 Backdrop 和 Shapes，部分组件改编自 [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)。详见[归属声明](NOTICE)和[上游许可证](third_party/AndroidLiquidGlass-LICENSE.txt)。
+
+真机预览使用单独集成了 LiquidDock 的 ComposeReels 录制。片中包含 *Big Buck Bunny* 片段，© 2008 Blender Foundation（[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)）。[录屏与素材署名](sample/CREDITS.md#readme-demo)
